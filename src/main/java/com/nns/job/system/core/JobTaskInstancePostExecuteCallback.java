@@ -4,5 +4,5 @@ import com.nns.job.system.db.entity.JobTaskInstance;
 
 public interface JobTaskInstancePostExecuteCallback {
 
-    public void postJobTaskExecute(JobTaskInstance jobTaskInstance);
+    void postJobTaskExecute(JobTaskInstance jobTaskInstance);
 }

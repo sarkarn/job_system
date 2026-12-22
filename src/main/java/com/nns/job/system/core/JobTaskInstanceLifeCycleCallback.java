@@ -1,57 +1,49 @@
 package com.nns.job.system.core;
 
 import com.nns.job.system.db.entity.JobTaskInstance;
-import com.nns.job.system.service.JobTaskInstanceServiceImpl;
-import com.nns.job.system.util.BeanUtil;
+import com.nns.job.system.service.JobTaskInstanceService;
+import com.nns.job.system.util.ErrorMessages;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 
-
+/** Records the start and the end of a task instance. Exactly one of onEnd / onError is called. */
 @Slf4j
-public class JobTaskInstanceLifeCycleCallback {
-    private JobTaskInstance jobTaskInstance;
-    private JobTaskInstanceServiceImpl jobTaskInstanceServiceImpl;
+class JobTaskInstanceLifeCycleCallback {
 
-    public JobTaskInstanceLifeCycleCallback(JobTaskInstance jobTaskInstance) {
+    private final JobTaskInstance jobTaskInstance;
+    private final JobTaskInstanceService jobTaskInstanceService;
+
+    JobTaskInstanceLifeCycleCallback(JobTaskInstance jobTaskInstance, JobTaskInstanceService jobTaskInstanceService) {
         this.jobTaskInstance = jobTaskInstance;
-        jobTaskInstanceServiceImpl = BeanUtil.getBean(JobTaskInstanceServiceImpl.class);
+        this.jobTaskInstanceService = jobTaskInstanceService;
     }
 
     void onStart() {
-        log.info("Starting Job Task Instance"+jobTaskInstance.getId());
-        jobTaskInstance.setStartTime(LocalDateTime.now());
-        jobTaskInstance.setStatus("RUNNING");
-        jobTaskInstanceServiceImpl.createJobInstance(jobTaskInstance);
+        LocalDateTime now = LocalDateTime.now();
+        jobTaskInstance.setStartTime(now);
+        jobTaskInstance.setLastModifiedDateTime(now);
+        jobTaskInstance.setStatus(RunStatus.RUNNING);
+        jobTaskInstanceService.createJobTaskInstance(jobTaskInstance);
+        log.debug("Started task instance {}", jobTaskInstance.getId());
     }
 
     void onEnd() {
-        log.info("Completed Job Task Instance"+jobTaskInstance.getId());
-        jobTaskInstance.setEndTime(LocalDateTime.now());
-        jobTaskInstance.setStatus("SUCCEEDED");
-        jobTaskInstance.setLastModifiedDateTime(LocalDateTime.now());
-        jobTaskInstanceServiceImpl.updateJobInstance(jobTaskInstance);
+        finish(RunStatus.SUCCEEDED, null);
+        log.debug("Task instance {} succeeded", jobTaskInstance.getId());
     }
 
-    void onError(Exception ex) {
-        log.info("Failed Job Task Instance"+jobTaskInstance.getId());
-        jobTaskInstance.setEndTime(LocalDateTime.now());
-        jobTaskInstance.setStatus("FAILED");
-        jobTaskInstance.setLastModifiedDateTime(LocalDateTime.now());
-
-        String errorReason = ex.toString();
-        if(!StringUtils.isEmpty(errorReason)) {
-            int length = errorReason.length();
-            if( length > 3500){
-                length = 3500;
-                errorReason = errorReason.substring(0,length);
-            }
-        }
-        jobTaskInstance.setFailureReason(errorReason);
-
-        jobTaskInstanceServiceImpl.updateJobInstance(jobTaskInstance);
+    void onError(Throwable error) {
+        finish(RunStatus.FAILED, ErrorMessages.describe(error));
+        log.error("Task instance {} failed", jobTaskInstance.getId(), error);
     }
 
-
+    private void finish(RunStatus status, String failureReason) {
+        LocalDateTime now = LocalDateTime.now();
+        jobTaskInstance.setEndTime(now);
+        jobTaskInstance.setLastModifiedDateTime(now);
+        jobTaskInstance.setStatus(status);
+        jobTaskInstance.setFailureReason(failureReason);
+        jobTaskInstanceService.updateJobTaskInstance(jobTaskInstance);
+    }
 }

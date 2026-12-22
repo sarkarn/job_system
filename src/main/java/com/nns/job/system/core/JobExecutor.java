@@ -2,87 +2,105 @@ package com.nns.job.system.core;
 
 import com.nns.job.system.db.entity.JobEntity;
 import com.nns.job.system.db.entity.JobInstance;
-import com.nns.job.system.service.*;
-import com.nns.job.system.util.BeanUtil;
-import jdk.nashorn.internal.objects.annotations.Setter;
+import com.nns.job.system.service.JobInstanceService;
+import com.nns.job.system.service.JobTaskInstanceService;
+import com.nns.job.system.util.ErrorMessages;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.task.AsyncTaskExecutor;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 
-
+/**
+ * Runs one instance of a job: records the instance, runs the pre-execute callback, runs all
+ * tasks in parallel on the given executor, waits for every one of them, and records the result.
+ * The job succeeds only if every task succeeds.
+ */
 @Slf4j
 public class JobExecutor {
-    private final List<JobTaskExecutor> executorList = new ArrayList<>();
-    private final JobInstancePreExecuteCallback jobInstancePreExecuteCallback;
-    private final JobInstanceLifeCycleCallback jobInstanceLifeCycleCallback;
-    private final String jobCode;
-    private final JobTaskInstanceService jobTaskInstanceService;
+
+    private final JobEntity job;
+    private final JobFactory jobFactory;
+    private final AsyncTaskExecutor taskExecutor;
+    private final RetrySettings retrySettings;
     private final JobInstanceService jobInstanceService;
-    private final JobService jobService;
-    private final JobEntity jobEntity;
+    private final JobTaskInstanceService jobTaskInstanceService;
 
-    public JobExecutor(JobInstancePreExecuteCallback jobInstancePreExecuteCallback,
-                       String jobCode){
-        this.jobTaskInstanceService = BeanUtil.getBean(JobTaskInstanceServiceImpl.class);
-        this.jobInstanceService =  BeanUtil.getBean(JobInstanceServiceImpl.class);
-        this.jobService = BeanUtil.getBean(JobServiceImpl.class);
-        this.jobInstancePreExecuteCallback = jobInstancePreExecuteCallback;
-        this.jobEntity = jobService.getJobInfo(jobCode);
+    JobExecutor(JobEntity job, JobFactory jobFactory, AsyncTaskExecutor taskExecutor, RetrySettings retrySettings,
+                JobInstanceService jobInstanceService, JobTaskInstanceService jobTaskInstanceService) {
+        this.job = job;
+        this.jobFactory = jobFactory;
+        this.taskExecutor = taskExecutor;
+        this.retrySettings = retrySettings;
+        this.jobInstanceService = jobInstanceService;
+        this.jobTaskInstanceService = jobTaskInstanceService;
+    }
+
+    /** Runs the job to completion and returns the finished job instance. */
+    public JobInstance execute() {
         JobInstance jobInstance = new JobInstance();
-        jobInstance.setJobId(jobEntity.getId());
-        this.jobInstanceLifeCycleCallback = new JobInstanceLifeCycleCallback(jobInstance);
-        this.jobCode = jobCode;
-    }
+        jobInstance.setJobId(job.getId());
+        JobInstanceLifeCycleCallback lifeCycle = new JobInstanceLifeCycleCallback(jobInstance, jobInstanceService);
+        lifeCycle.onStart();
 
-    public void add(Task task){
-        //TODO Uncomment this in the real application
-       // if("Y".equalsIgnoreCase(jobEntity.getIsActive())) {
-            JobTaskExecutor jobTaskExecutor = new JobTaskExecutor(task);
-            executorList.add(jobTaskExecutor);
-       // }
-    }
-
-    public void executeJob(ExecutorService executorService) {
-        jobTaskInstanceService.deleteTaskInstanceOlderThanNinetyDays();
-        jobInstanceService.deleteJobInstanceOlderThanNinetyDays();
-        if(jobInstancePreExecuteCallback != null) {
-            jobInstancePreExecuteCallback.beforeStart();
-        }
-        JobInstance jobInstance = jobInstanceLifeCycleCallback.onStart();
-
-        List<Future<JobTaskResult>> futureJobTaskResultList = new ArrayList<>();
-        for(JobTaskExecutor taskExecutor : executorList){
-            System.out.println("@11111");
-            taskExecutor.setJobInstanceId(jobInstance.getId());
-            taskExecutor.setJobId(jobEntity.getId());
-            Future<JobTaskResult>
-                    futureTaskResult = executorService.submit(taskExecutor);
-            futureJobTaskResultList.add(futureTaskResult);
+        String failure;
+        try {
+            failure = runTasks(jobInstance.getId());
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            failure = "Interrupted while waiting for tasks to finish";
+        } catch (Exception ex) {
+            failure = ErrorMessages.describe(ex);
+        } catch (Error err) {
+            lifeCycle.onError(ErrorMessages.describe(err));
+            throw err;
         }
 
-        int index = 0;
-        while(futureJobTaskResultList.size() > 0) {
-            Future<JobTaskResult> futureTaskResult = futureJobTaskResultList.get(0);
-            try{
-                if(futureTaskResult != null) {
-                    if(futureTaskResult.isDone()){
-                        JobTaskResult jobTaskResult = futureTaskResult.get();
-                        if(jobTaskResult == null){
-                            log.error("Job Execution failed");
-                            jobInstanceLifeCycleCallback.onError(new Exception("Job Failed"));
-                        }
-                        futureJobTaskResultList.remove(futureTaskResult);
+        if (failure == null) {
+            lifeCycle.onEnd();
+        } else {
+            lifeCycle.onError(failure);
+        }
+        return jobInstance;
+    }
+
+    /** Returns null if every task succeeded, otherwise a description of the failure. */
+    private String runTasks(Long jobInstanceId) throws Exception {
+        JobInstancePreExecuteCallback preExecuteCallback = jobFactory.preExecuteCallback();
+        if (preExecuteCallback != null) {
+            preExecuteCallback.beforeStart();
+        }
+
+        List<Task> tasks = jobFactory.createTasks();
+        List<Future<JobTaskResult>> futures = new ArrayList<>(tasks.size());
+        try {
+            for (Task task : tasks) {
+                JobTaskExecutor taskRunner =
+                        new JobTaskExecutor(task, job.getId(), jobInstanceId, retrySettings, jobTaskInstanceService);
+                futures.add(taskExecutor.submit(taskRunner));
+            }
+
+            int failed = 0;
+            String firstFailure = null;
+            for (Future<JobTaskResult> future : futures) {
+                try {
+                    future.get();
+                } catch (ExecutionException ex) {
+                    failed++;
+                    if (firstFailure == null) {
+                        firstFailure = ErrorMessages.describe(ex.getCause());
                     }
                 }
-            }catch(Exception ex){
-                log.error("Job Execution failed");
-                jobInstanceLifeCycleCallback.onError(ex);
-                futureJobTaskResultList.remove(futureTaskResult);
             }
+            if (failed == 0) {
+                return null;
+            }
+            return failed + " of " + tasks.size() + " tasks failed. First failure: " + firstFailure;
+        } finally {
+            // Only has an effect when we stop early (interrupted, or a task could not be submitted).
+            futures.forEach(future -> future.cancel(true));
         }
-        jobInstanceLifeCycleCallback.onEnd();
     }
 }

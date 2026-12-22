@@ -1,0 +1,62 @@
+package com.nns.job.system.config;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class JobSystemConfigTest {
+
+    private final CountDownLatch release = new CountDownLatch(1);
+    private ThreadPoolTaskExecutor executor;
+
+    @AfterEach
+    void tearDown() {
+        release.countDown();
+        if (executor != null) {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    void fullPool_runsTheTaskInTheSubmittingThread() throws Exception {
+        executor = pool(1, 1, 0);
+        CountDownLatch started = new CountDownLatch(1);
+        executor.submit(() -> {
+            started.countDown();
+            release.await();
+            return null;
+        });
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+
+        Future<String> overflow = executor.submit(() -> Thread.currentThread().getName());
+
+        assertThat(overflow.get(5, TimeUnit.SECONDS)).isEqualTo(Thread.currentThread().getName());
+    }
+
+    @Test
+    void shutDownPool_rejectsTasks_insteadOfDroppingThem() {
+        executor = pool(1, 1, 0);
+        executor.shutdown();
+
+        assertThatThrownBy(() -> executor.submit(() -> "never runs"))
+                .isInstanceOf(RejectedExecutionException.class);
+    }
+
+    private static ThreadPoolTaskExecutor pool(int core, int max, int queue) {
+        JobSystemProperties properties = new JobSystemProperties(
+                new JobSystemProperties.TaskSettings(1, Duration.ZERO),
+                new JobSystemProperties.PoolSettings(core, max, queue));
+        ThreadPoolTaskExecutor executor = new JobSystemConfig().jobTaskExecutor(properties);
+        executor.initialize();
+        return executor;
+    }
+}

@@ -1,16 +1,50 @@
 package com.nns.job.system.service;
 
+import com.nns.job.system.core.error.JobNotFoundException;
 import com.nns.job.system.db.entity.JobEntity;
+import com.nns.job.system.db.entity.JobGroupEntity;
+import com.nns.job.system.db.repository.JobGroupRepository;
 import com.nns.job.system.db.repository.JobRepository;
-import org.springframework.beans.factory.annotation.Autowired;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
+
+@Slf4j
 @Service
 public class JobServiceImpl implements JobService {
-    @Autowired
-    JobRepository jobRepository;
 
-    public JobEntity getJobInfo(String jobCode) {
-        return jobRepository.findByJobCode(jobCode);
+    private final JobRepository jobRepository;
+    private final JobGroupRepository jobGroupRepository;
+
+    public JobServiceImpl(JobRepository jobRepository, JobGroupRepository jobGroupRepository) {
+        this.jobRepository = jobRepository;
+        this.jobGroupRepository = jobGroupRepository;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public JobEntity getByCode(String jobCode) {
+        return jobRepository.findByCode(jobCode).orElseThrow(() -> new JobNotFoundException(jobCode));
+    }
+
+    @Override
+    @Transactional
+    public JobEntity registerIfMissing(String jobCode, String jobName) {
+        return jobRepository.findByCode(jobCode).orElseGet(() -> {
+            JobGroupEntity group = jobGroupRepository.findByCode(JobGroupEntity.DEFAULT_CODE)
+                    .orElseThrow(() -> new IllegalStateException(
+                            "Job group '" + JobGroupEntity.DEFAULT_CODE + "' is missing; check the database migrations"));
+            JobEntity job = new JobEntity();
+            job.setJobGroupId(group.getId());
+            job.setCode(jobCode);
+            job.setName(jobName);
+            job.setIsActive("Y");
+            job.setLastModifiedBy("system");
+            job.setLastModifiedDateTime(LocalDateTime.now());
+            log.info("Registering job '{}'", jobCode);
+            return jobRepository.save(job);
+        });
     }
 }

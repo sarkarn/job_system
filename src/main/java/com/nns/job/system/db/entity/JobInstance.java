@@ -1,16 +1,19 @@
 package com.nns.job.system.db.entity;
 
+import com.nns.job.system.core.RunStatus;
+import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
-import javax.persistence.*;
 import java.time.LocalDateTime;
 
 @Setter
 @Getter
 @Entity
-@Table(name="JOB_INSTANCE")
+@Table(name = "JOB_INSTANCE")
 @NoArgsConstructor
 public class JobInstance {
 
@@ -19,13 +22,15 @@ public class JobInstance {
     @Column(name = "id")
     private Long id;
 
-    @Column(name = "JOB_ID")
+    @Column(name = "JOB_ID", nullable = false)
     private Long jobId;
 
-    @Column(name = "STATUS")
-    private String status;
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "STATUS", nullable = false)
+    private RunStatus status;
 
-    @Column(name = "FAILURE_REASON")
+    @Column(name = "FAILURE_REASON", length = 4000)
     private String failureReason;
 
     @Column(name = "start_time")
@@ -36,7 +41,4 @@ public class JobInstance {
 
     @Column(name = "last_updated_date")
     private LocalDateTime lastModifiedDateTime;
-
-
-
 }

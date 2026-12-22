@@ -1,0 +1,294 @@
+# Job System: Enhancement Plan
+
+This plan turns the job system from a code-only parallel task runner into a job platform with two kinds of job:
+
+- **Task jobs** work as they do today: tasks written in Java run in parallel.
+- **Pipeline jobs** are defined in config. Each one reads from a source, transforms the records and writes them to a destination, one page at a time. Java is needed only when config can't express the job.
+
+Most of the ideas come from the `functionapp_based` proof of concept. The application stays on Spring Boot.
+
+---
+
+## 1. Decisions
+
+| # | Decision | Choice | Why |
+|---|---|---|---|
+| D1 | Build on Spring Batch, or extend our own framework | **Extend our own framework: our own executors, no Spring Batch** (decided) | We keep the existing Job → Task → lifecycle model and our own `JobExecutor`/`JobTaskExecutor`, with full control over threading, statuses, watermarks, checkpoints and the write log. Chunking, skip/retry and restart are built into our own engine (Phases 1 and 3). |
+| D2 | Runtime | **Spring Boot 4.2, Java 21, Gradle 9** (chosen in Phase 0; Boot 3.5 was already out of open-source support) | Boot 2.2 and Java 8 have reached end of life. Spring's `CronExpression` needs Spring 5.3 or later. The old code also used JDK-internal classes (Nashorn, CORBA) that newer JDKs have removed. |
+| D3 | Database | **PostgreSQL for running the app; H2 only for fast unit tests. Flyway for the schema.** | Upserts, savepoints and write-log queries need a real database. Today the schema comes from Hibernate generating it automatically. |
+| D4 | Where job definitions live | **YAML files on the classpath or in an external folder** (`jobs/*.yml`), with Spring profiles for each environment | Files can be reviewed and diffed in git. The `JOB` table keeps a registry row for each job (id, code, active flag) so tracking rows have something to point to. |
+| D5 | Retry and rate limiting | **Resilience4j** (Retry and RateLimiter, set up per job in code; CircuitBreaker later) | One library covers all three, and it can wait as long as a `Retry-After` header asks. |
+| D6 | Pipeline job inside the existing model | **`PipelineTask extends Task`** | A pipeline job is then just a job with one task, so it reuses the existing lifecycle, tracking and API with no second engine. |
+
+---
+
+## 2. Target architecture
+
+```mermaid
+flowchart LR
+  subgraph Triggers
+    API[POST /api/jobs/{code}/runs]
+    SCH[JobScheduler<br/>cron per job]
+  end
+  API --> RUN[JobRunner<br/>one active run per job]
+  SCH --> RUN
+  RUN --> EX[JobExecutor<br/>runs tasks in parallel]
+  EX --> T1[Code task<br/>subclass of Task]
+  EX --> PT[PipelineTask]
+  PT --> H[GenericHandler<br/>extract, transform, load per page]
+  H --> SRC[SourceConnector<br/>rest_api, jdbc, csv...]
+  H --> DST[DestinationConnector<br/>jdbc upsert...]
+  EX --> TR[(Tracker<br/>job_instance / job_task_instance / job_write_log)]
+  RUN --> NT[Notifier<br/>email on PARTIAL/FAILED]
+  SEC[SecretResolver<br/>env var / Key Vault] -.-> SRC
+  SEC -.-> DST
+```
+
+### Package layout
+
+```
+com.nns.job.system
+├── api/            REST controllers and DTOs (no business logic)
+├── core/           JobRunner, JobExecutor, Task, lifecycle callbacks, JobTaskResult, RunStatus
+│   ├── error/      RetryableException, NonRetryableException, RecordRejectedException
+│   └── retry/      RetryPolicyFactory (Resilience4j wiring)
+├── definition/     JobDefinition model, JobDefinitionLoader (templates + env merge), validation
+├── pipeline/       PipelineTask, GenericHandler, RecordTransformer, transforms, WatermarkPolicy
+├── connector/      SourceConnector, DestinationConnector, Page, LoadResult, ConnectorRegistry
+│   ├── rest/       RestApiSource
+│   └── jdbc/       JdbcSource, JdbcUpsertDestination
+├── tracking/       Tracker interface + JdbcTracker, InMemoryTracker, ReadOnlyTracker (dry run)
+├── scheduling/     JobScheduler, RunLock, StaleRunSweeper, RetentionCleaner
+├── notify/         Notifier, EmailNotifier, LogNotifier
+├── secret/         SecretResolver
+└── db/             entities + repositories
+```
+
+**Rule:** `core`, `pipeline`, `connector`, `definition` and `tracking` don't depend on `api` or on HTTP. The engine runs from a test or a `CommandLineRunner` just as well as from a controller.
+
+---
+
+## 3. Phases
+
+Each phase leaves the app building and tested, so we can stop after any phase and still have something that works. Sizes: **S** is under a day, **M** is 1–3 days, **L** is 3–5 days.
+
+### Phase 0: Foundation and bug fixes (done)
+
+Notes on how Phase 0 was built:
+- Spring Boot 4.2 and Java 21 instead of 3.x and 17 (see D2).
+- `data.sql` was removed rather than kept as test seed data. Jobs defined in code now register their own JOB row at startup (`JobRegistrar`), and the V1 migration creates the `DEFAULT` job group.
+- `spring-boot-starter-data-rest` was removed. It exposed the repositories as unauthenticated REST endpoints that could write data.
+- The H2 console was removed, because the app now runs on PostgreSQL.
+- `GET /job` was replaced by `POST /api/jobs/{code}/runs`, which still runs the job synchronously.
+- A retry delay of 0 is allowed (`job-system.task.retry-delay`), so tests never sleep.
+
+Follow-ups from the Phase 0 self-review (known, not yet fixed):
+- Times are `LocalDateTime` in the server's time zone. Switch to `Instant` and `TIMESTAMPTZ` in the Phase 1 migration (1.5), before more data builds up.
+- If the database is unreachable when a run finishes, its row stays `RUNNING`. The stale-run sweeper (4.6) handles this.
+- Two runs of the same job can overlap (4.2), and the API has no authentication (4.8).
+- If two nodes start against an empty database at the same time, both try to register the same job, and one fails on the unique constraint. Handle this before running more than one node.
+- Connection pool vs. thread pool: Hikari's default is 10 connections and the task pool has 10 threads. Size them together in Phase 2, when pipeline tasks hold connections for longer.
+- Defining our own task-pool bean makes Spring Boot drop its default `applicationTaskExecutor`. Revisit this if `@Async` or async MVC is used later.
+
+**Goal:** the app builds on a current stack, runs a job correctly from start to finish, and has tests.
+
+| ID | Task | Size |
+|---|---|---|
+| 0.1 | Add the Gradle wrapper. Upgrade to Spring Boot 4.2 and Java 21, and change `javax.persistence` imports to `jakarta.persistence`. Remove the duplicate `poi` dependency and the explicitly pinned Jackson versions, since Boot manages them. Fix `group` (it is currently `com.nns.file.loader`). | M |
+| 0.2 | Remove the imports of JDK-internal classes (`jdk.nashorn...Setter` in `JobExecutor`, `org.omg.CORBA.Environment` in `JobInstanceLifeCycleCallback`). | S |
+| 0.3 | Implement `JobRepository` as a `JpaRepository<JobEntity, Long>` with `findByCode`. Today it returns an empty entity, so `jobId` is always null. Throw `JobNotFoundException` for an unknown code. | S |
+| 0.4 | `JobExecutor`: replace the busy loop over futures with `ExecutorService.invokeAll` or `CompletableFuture.allOf`. Work out the final status from **all** task results, so `onEnd()` can no longer overwrite `FAILED` with `SUCCEEDED`. | M |
+| 0.5 | `JobInstanceLifeCycleCallback.onError`: set `failureReason` **before** saving. Move the code that truncates errors to 3500 characters into one shared helper. | S |
+| 0.6 | Stop looking up services with `BeanUtil.getBean`. Make `JobRunner` a Spring `@Service` that builds executors with services passed in through their constructors. Delete `BeanUtil`. | M |
+| 0.7 | Register Task jobs as beans: add a `JobFactory` interface (`String jobCode(); List<Task> createTasks(RunContext ctx)`). `TestJobExecutor` becomes `TestJobFactory`. The controller then runs any job by its code instead of being hard-wired to one job. | M |
+| 0.8 | Use one shared, bounded `ThreadPoolTaskExecutor` bean for tasks. Today each request creates a new 10-thread pool and never shuts it down. | S |
+| 0.9 | Add Postgres in `docker-compose.yml` and Flyway migration `V1__baseline.sql` (the current tables plus `JOB_GROUP`). Keep `data.sql` only as test seed data. | M |
+| 0.10 | Write the first tests: `JobExecutor` cases where all tasks succeed, one fails, and a task throws. Add one `@SpringBootTest` that runs `TestJob` from start to finish. | M |
+
+**Done when:**
+- `./gradlew test` passes on Java 21.
+- Running `TestJob` writes 1 `JOB_INSTANCE` and 10 `JOB_TASK_INSTANCE` rows with correct statuses and a non-null `job_id`.
+- A task that throws produces a job with status `FAILED` and a stored failure reason.
+
+---
+
+### Phase 1: Reliability and statuses
+
+**Goal:** retries are driven by the type of error and set in config, and run tracking is detailed enough for pipeline jobs.
+
+| ID | Task | Size |
+|---|---|---|
+| 1.1 | Add exception classes: `RetryableException` (with an optional `retryAfter`), `NonRetryableException` and `RecordRejectedException`. Document which class to throw in each situation. | S |
+| 1.2 | Replace the fixed loop in `AbstractJobTaskExecutor` (3 attempts, 30 s apart) with `RetryPolicyFactory`. It builds a Resilience4j `Retry` from the job's `performance.maxAttempts` and `backoffSeconds`, retries **only** `RetryableException`, adds 0–25 % jitter and waits at least as long as `Retry-After`. Record the number of attempts on `JOB_TASK_INSTANCE.attempts`. | M |
+| 1.3 | Add a `RateLimiter` for each source connection from `performance.rateLimitPerMinute`. | S |
+| 1.4 | Add a `RunStatus` enum: `RUNNING, SUCCEEDED, PARTIAL, FAILED, CANCELLED`. `JobTaskResult` gets `status, recordsRead, recordsLoaded, recordsFailed, pages`. The job's status is worked out from its tasks: any task `FAILED` means the job is `FAILED`; otherwise any record failures mean `PARTIAL`; otherwise `SUCCEEDED`. | M |
+| 1.5 | Flyway `V2`: add `trigger`, `environment`, `records_read/loaded/failed`, `pages`, `dry_run` and `error_class` to `JOB_INSTANCE` and `JOB_TASK_INSTANCE`, and `attempts` to `JOB_TASK_INSTANCE`. | S |
+
+**Done when:**
+- Unit tests show that a `RetryableException` is retried with backoff, a `NonRetryableException` fails on the first attempt, and `Retry-After` is honoured. The tests use a fake clock or sleeper, never a real `Thread.sleep`.
+- A job whose task reports failed records ends with status `PARTIAL`.
+
+---
+
+### Phase 2: Config-driven pipeline jobs
+
+**Goal:** a REST → Postgres job can be added with a YAML file and no Java.
+
+| ID | Task | Size |
+|---|---|---|
+| 2.1 | Write the `JobDefinition` model as Java records with Bean Validation: `jobCode`, `description`, `enabled`, `source`, `destination`, `transform`, `incremental`, `performance`, `errorHandling`, `tracking`, `schedule`, `notification`, `handler`. | M |
+| 2.2 | Write `JobDefinitionLoader`. It reads `connections.yml`, `templates.yml`, `job-types.yml` and `jobs/*.yml`, then deep-merges in the order **templates → job file → `environments/<profile>.yml` overrides** (later wins). It validates the result and caches it. On startup it upserts a registry row into `JOB` for each definition. Each job gets a **job type** worked out from (source type, destination type); the job type's default template applies unless the job lists its own templates. | L |
+| 2.3 | Write `ConnectorRegistry`. Connectors are `@Component("rest_api")` beans; Spring injects them as a `Map<String, SourceConnector>` / `Map<String, DestinationConnector>`. An unknown type is a config error. | S |
+| 2.4 | Write the connector interfaces: `Page readPage(options, cursor, watermark, pageSize)` and `LoadResult writeBatch(options, rows)`. | S |
+| 2.5 | Write `RestApiSource`: page-number paging and next-link paging, `{{watermark}}` placeholders in query params, `recordsPath`, API-key / bearer / OAuth client-credentials auth, mapping 429/5xx to retryable and 4xx to non-retryable. | L |
+| 2.6 | Write `JdbcUpsertDestination` for Postgres: `INSERT ... ON CONFLICT (keyColumns) DO UPDATE`. Write `JdbcSource` with keyset paging. | M |
+| 2.7 | Write `RecordTransformer`: a `mapping` from target column to source path (dot paths); built-in transforms (`strip, lower, upper, int, bool, json, none_if_empty`) that can be chained; `default`; `required` fields. A missing required field throws `RecordRejectedException`. | M |
+| 2.8 | Add the three levels of customisation. (1) Config only. (2) `transform.hook: myHookBean`, a Spring bean implementing `RecordHook`. (3) `handler: myHandlerBean`, a bean extending `GenericHandler` that overrides `extract`, `transform` or `load`. | M |
+| 2.9 | Write `PipelineTask extends Task`. It loops: read a page → transform each record → load the batch, until there is no next cursor or `maxPages` is reached. | M |
+| 2.10 | Secrets in config are written as references, for example `password: { secret: pg-password }`. `SecretResolver` looks for the environment variable `SECRET_PG_PASSWORD` and then a Key Vault or Vault provider, and only resolves secrets when a connector opens. | M |
+
+**Example job (`jobs/customers_api_to_postgres.yml`):**
+
+```yaml
+jobCode: customers_api_to_postgres
+description: Incrementally pull changed customers and upsert into public.customers
+enabled: true
+source:
+  connectionRef: customers_api
+  path: /customers
+  params: { updated_since: "{{watermark}}", sort: updated_at }
+  recordsPath: data
+  pagination: { type: page_number, pageParam: page, sizeParam: page_size, totalPagesPath: total_pages }
+destination:
+  connectionRef: warehouse_pg
+  table: public.customers
+  mode: upsert
+  keyColumns: [customer_id]
+incremental: { field: updated_at, type: timestamp, initial: "2000-01-01T00:00:00Z" }
+transform:
+  mapping:
+    customer_id:  { path: id, transform: int }
+    email:        { path: email, transform: [strip, lower, none_if_empty] }
+    country_code: { path: address.country, transform: upper }
+    status:       { path: status, default: unknown }
+  required: [customer_id, email]
+errorHandling: { strategy: continue_on_error, watermarkPolicy: hold_on_failure }
+schedule: { cron: "0 */30 * * * *", enabledEnvironments: [dev, prod] }
+notification: { on: [PARTIAL, FAILED], to: [data-owners@example.com] }
+```
+
+**Done when:**
+- The job above runs against a mock REST server (WireMock in tests) and loads its rows into Postgres (Testcontainers).
+- A second job of the same type is added **with no Java changes**.
+- An invalid definition fails at startup with an error that names the job and the field.
+
+---
+
+### Phase 3: Data correctness
+
+**Goal:** loads can be repeated safely and run incrementally, and failures can be traced down to a single record.
+
+| ID | Task | Size |
+|---|---|---|
+| 3.1 | Watermarks. At the start of a run, read the `new_watermark` of the job's last run that did not fail (or `incremental.initial`, or an override). Track the highest value of the watermark field seen. At the end of the run, apply the policy: `hold_on_failure` never moves past the earliest failed record; `advance_past_failures` follows the successful records; a `FAILED` run never moves the watermark. | M |
+| 3.2 | Row-by-row fallback. If a batch fails because of its data, replay it one row at a time, each in its own **savepoint**. Good rows commit and bad rows are rejected one by one. | M |
+| 3.3 | Flyway `V3` adds the `JOB_WRITE_LOG` table: `id, job_instance_id, job_task_instance_id, page_no, scope (BATCH/RECORD), stage (EXTRACT/TRANSFORM/LOAD), status, record_key, error_message, payload (nullable, only if logPayloads=true), created_at`. Batch rows are written when `writeLogScope=batch`; every failed record is always written. | M |
+| 3.4 | Checkpoints. After each page, save `cursor`, the running totals and the page number on `JOB_TASK_INSTANCE`. `POST /api/runs/{id}/resume` restarts a `FAILED` or stale run from its last cursor. | L |
+| 3.5 | `errorHandling.strategy`. `continue_on_error` keeps going; `fail_fast` stops at the first failed record; `maxFailedRecords` stops once that many records have failed. | S |
+| 3.6 | Dry run. Extract and transform run as normal; `ReadOnlyTracker` and a destination that doesn't write mean nothing is saved and the watermark doesn't move. | S |
+| 3.7 | Split `Tracker` into an interface with `JdbcTracker` (production), `InMemoryTracker` (tests) and `ReadOnlyTracker` (dry run). | M |
+
+**Done when:**
+- Running the same job twice with no source changes leaves the destination unchanged: no duplicate rows, and the second run reads 0 records.
+- In a batch of 500 rows with 1 bad row, 499 rows load, 1 row is logged in `JOB_WRITE_LOG` with stage `LOAD` and its record key, and the run ends `PARTIAL`.
+- A run killed partway through can be resumed and finishes without loading anything twice.
+- A dry run writes nothing.
+
+---
+
+### Phase 4: Operations
+
+**Goal:** the app can be run and monitored without reading logs or querying the database.
+
+| ID | Task | Size |
+|---|---|---|
+| 4.1 | **Start API.** `POST /api/jobs/{code}/runs` with body `{ "overrides": { "dryRun": true, "watermark": "..." } }`. It returns **202** with a `Location: /api/runs/{id}` header, **409** if the job is already running, **404** for an unknown job and **400** for bad overrides. Only `dryRun` and `watermark` are accepted as overrides. | M |
+| 4.2 | **One active run per job.** `JOB` gets a `running_instance_id` column; a run claims it atomically with `UPDATE job SET running_instance_id=? WHERE code=? AND running_instance_id IS NULL`, which works on every database. The run releases it when it finishes, and the stale-run sweeper releases it if the run dies. | S |
+| 4.3 | **Read and admin API.** `GET /api/jobs` (code, type, enabled, schedule, last status), `GET /api/jobs/{code}` (definition after merging, **with secrets masked**), `GET /api/jobs/{code}/validate`, `GET /api/jobs/{code}/runs?limit=`, `GET /api/runs/{id}` (status, counters, progress), `GET /api/runs/{id}/failures`, `POST /api/runs/{id}/cancel`. | M |
+| 4.4 | **Scheduler.** Each job has a `schedule.cron` (Spring 6-field cron, UTC) and an `enabledEnvironments` list (an empty list means it never runs on a schedule). They are registered with `TaskScheduler`/`CronTrigger` at startup. A schedule slot is skipped with a warning if the job is still running. Add ShedLock when we run more than one node. | M |
+| 4.5 | **Notifications.** A `Notifier` interface with `LogNotifier` and `EmailNotifier` (`spring-boot-starter-mail`). Mail is sent when the run's status is in `notification.on`, with failed rows attached as a CSV. A failed notification is logged and never fails the run. | M |
+| 4.6 | **Clean-up jobs.** `StaleRunSweeper` marks runs that have been `RUNNING` longer than a configured time as `FAILED` and releases their lock. `RetentionCleaner` implements the two empty `deleteXOlderThanNinetyDays()` stubs (retention period set in config) and runs on a schedule rather than at the start of every job. | S |
+| 4.7 | **Observability.** Expose Actuator `health` and `metrics`, and add Micrometer counters and timers for runs, records and retries per job. Put `jobCode` and `runId` in the logging MDC so every log line can be traced to a run. | M |
+| 4.8 | **Security.** Protect `/api/**` with Spring Security (an API key or OAuth2 resource server), and turn off the H2 console outside the `local` profile. | M |
+
+**Done when:**
+- A scheduled job runs in `dev` but not in `uat` when its `enabledEnvironments` is `[dev, prod]`.
+- Starting a running job a second time returns 409.
+- A `PARTIAL` run sends one email with a CSV of the failed rows attached.
+- `/api/jobs/{code}` never shows a secret value.
+
+---
+
+### Phase 5: Later
+
+These items are useful but not needed to have a working platform. Pick them up as needed.
+
+- Replay failed records from `JOB_WRITE_LOG` (needs `logPayloads: true`).
+- A circuit breaker for each source connection (Resilience4j).
+- More connectors: CSV, Excel or SFTP file sources (`commons-csv` and `poi` are already dependencies), and a REST destination.
+- A snapshot of the definition used by each run, stored on `JOB_INSTANCE`, so it can be audited.
+- Reloading definitions without a restart (a watched folder or an admin endpoint).
+- A small UI for listing jobs and runs, viewing failures and starting runs.
+- Running several nodes: ShedLock, or a queue between the API and the workers.
+
+---
+
+## 4. Testing strategy
+
+| Level | Tools | What it covers |
+|---|---|---|
+| Unit | JUnit 5, AssertJ, a fake clock or sleeper | Retry and backoff, merging definitions, transforms, watermark policy, working out job status |
+| Connector | WireMock | REST paging, auth, mapping errors (429 with Retry-After, 4xx, 5xx) |
+| Database | Testcontainers Postgres | Upserts, savepoint fallback, tracker queries, Flyway migrations |
+| End to end | `@SpringBootTest` + WireMock + Testcontainers | The example job: full load → incremental load → partial failure → dry run → resume |
+
+Every pipeline test uses `InMemoryTracker` unless it is testing the tracker itself. No test may call `Thread.sleep`.
+
+---
+
+## 5. Summary of schema changes
+
+```
+JOB                  + running_instance_id, + definition_hash          (V2/V4)
+JOB_INSTANCE         + trigger, environment, records_read, records_loaded, records_failed,
+                       pages, dry_run, error_class, prev_watermark, new_watermark   (V2/V3)
+JOB_TASK_INSTANCE    + attempts, cursor, page_no, records_*                          (V2/V3)
+JOB_WRITE_LOG        new                                                             (V3)
+JOB_GROUP            new (data.sql already references job_group_id)                  (V1)
+```
+
+---
+
+## 6. Risks and open questions
+
+| Risk or question | Mitigation or default |
+|---|---|
+| The jump from Boot 2.2 to 3.x touches every entity (`javax` → `jakarta`) | Do it first in Phase 0, while there is very little code. |
+| Resuming runs (3.4) is the hardest part to get right | Idempotent upserts (3.2) come first, so resuming from a cursor slightly too early is harmless. Ship 3.4 in two steps if needed: first restart from the last saved cursor by hand (an admin endpoint), then resume automatically. |
+| Which source and destination kinds come first? | Default is REST → Postgres, as in the proof of concept. The README also mentions file processing, so a CSV source can move up from Phase 5. |
+| Deploying on one node or several | Plan for one node; 4.2 and ShedLock make several nodes possible later. |
+| Definitions in files or in the database | Files (D4). The loader sits behind an interface, so a database-backed loader can be added later. |
+
+---
+
+## 7. Order and rough size
+
+| Phase | Depends on | Rough size |
+|---|---|---|
+| 0 Foundation | none | ~1.5 weeks |
+| 1 Reliability | 0 | ~1 week |
+| 2 Config-driven pipelines | 1 | ~2.5 weeks |
+| 3 Data correctness | 2 | ~2 weeks |
+| 4 Operations | 1 (4.1–4.3, 4.6 can start right after Phase 1); 2 (4.4, 4.5) | ~2 weeks |
+
+Phases 3 and 4 can run in parallel once Phase 2 is finished.

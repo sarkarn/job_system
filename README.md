@@ -3,6 +3,29 @@ This is a Job System application which can be used for executing different kind 
 Each Job can have one or more Task defined programaticcaly. The tasks are always executed concurrently. This is a generic job system solution. System allows to define one ore more job group. Each Job Group can have one or more jobs. Each job can have ore or more task.
 The job can be triggerred from Rest API end point which in tern can be integrated with any job scheduling system. The application can be extended to implement its own schedule.
 
+See [docs/ENHANCEMENT_PLAN.md](docs/ENHANCEMENT_PLAN.md) for the roadmap.
+
+# Running locally
+Requires Java 21 and Docker.
+
+```bash
+docker compose up -d                         # PostgreSQL on localhost:5434
+./gradlew bootRun                            # Flyway creates the schema on first start
+curl -X POST http://localhost:8080/api/jobs/TestJob/runs
+./gradlew test                               # uses in-memory H2; no database needed
+```
+
+The database connection can be overridden with `JOB_DB_URL`, `JOB_DB_USERNAME` and `JOB_DB_PASSWORD`.
+Task retries and the task thread pool are set with the `job-system.*` properties in `application.properties`.
+
+# Defining a job
+Implement `JobFactory` as a Spring bean. Its `createTasks()` returns new `Task` objects for each run; the tasks run in parallel on a shared thread pool.
+A JOB row is created for the job at startup if there isn't one; set `JOB.IS_ACTIVE` to `N` to switch it off.
+See `exec/TestJobFactory` for an example.
+
+`POST /api/jobs/{jobCode}/runs` runs the job and returns when it has finished, with the run id and status (`SUCCEEDED` or `FAILED`).
+It returns 404 for an unknown job and 409 for an inactive one.
+
 
 
 # License

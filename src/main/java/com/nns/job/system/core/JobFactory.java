@@ -1,0 +1,26 @@
+package com.nns.job.system.core;
+
+import java.util.List;
+
+/**
+ * Defines a job in code. Declare an implementation as a Spring bean and the job can be run by
+ * its code; a JOB row is created for it at startup if there isn't one.
+ */
+public interface JobFactory {
+
+    /** Unique code of the job, matching JOB.CODE. */
+    String jobCode();
+
+    /** Display name used when the JOB row is first created. */
+    default String jobName() {
+        return jobCode();
+    }
+
+    /** Runs once per job instance before any task starts; may be {@code null}. */
+    default JobInstancePreExecuteCallback preExecuteCallback() {
+        return null;
+    }
+
+    /** Creates new task objects for one run. Called once per run; tasks are not reused. */
+    List<Task> createTasks();
+}

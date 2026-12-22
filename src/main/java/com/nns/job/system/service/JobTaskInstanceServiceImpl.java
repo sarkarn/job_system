@@ -2,23 +2,29 @@ package com.nns.job.system.service;
 
 import com.nns.job.system.db.entity.JobTaskInstance;
 import com.nns.job.system.db.repository.JobTaskInstanceRepository;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 @Service
-public class JobTaskInstanceServiceImpl implements JobTaskInstanceService{
+public class JobTaskInstanceServiceImpl implements JobTaskInstanceService {
 
-    @Autowired
-    JobTaskInstanceRepository jobTaskInstanceRepository;
-    public JobTaskInstance createJobInstance(JobTaskInstance jobTaskInstance){
+    private final JobTaskInstanceRepository jobTaskInstanceRepository;
+
+    public JobTaskInstanceServiceImpl(JobTaskInstanceRepository jobTaskInstanceRepository) {
+        this.jobTaskInstanceRepository = jobTaskInstanceRepository;
+    }
+
+    @Override
+    public JobTaskInstance createJobTaskInstance(JobTaskInstance jobTaskInstance) {
         return jobTaskInstanceRepository.save(jobTaskInstance);
     }
 
-    public JobTaskInstance updateJobInstance(JobTaskInstance jobTaskInstance){
+    @Override
+    public JobTaskInstance updateJobTaskInstance(JobTaskInstance jobTaskInstance) {
         return jobTaskInstanceRepository.save(jobTaskInstance);
     }
 
+    @Override
     public void deleteTaskInstanceOlderThanNinetyDays() {
-
+        // Implemented as a scheduled clean-up in Phase 4 (plan item 4.6).
     }
 }

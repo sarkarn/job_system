@@ -1,40 +1,27 @@
 package com.nns.job.system.core;
 
 import com.nns.job.system.db.entity.JobTaskInstance;
-import lombok.Getter;
-import lombok.Setter;
+import com.nns.job.system.service.JobTaskInstanceService;
 
 import java.util.concurrent.Callable;
 
+/** Runs one task of one job instance on the task thread pool. */
 public class JobTaskExecutor extends AbstractJobTaskExecutor implements Callable<JobTaskResult> {
 
-    private Task task;
-    private JobTaskInstance jobTaskInstance;
+    private final JobTaskInstance jobTaskInstance = new JobTaskInstance();
+    private final JobTaskInstanceService jobTaskInstanceService;
 
-    @Getter
-    @Setter
-    private Long jobInstanceId;
-
-    @Getter
-    @Setter
-    private Long jobId;
-
-    public JobTaskExecutor(Task task){
-        super(task);
-        jobTaskInstance = new JobTaskInstance();
+    JobTaskExecutor(Task task, Long jobId, Long jobInstanceId, RetrySettings retrySettings,
+                    JobTaskInstanceService jobTaskInstanceService) {
+        super(task, retrySettings);
+        this.jobTaskInstanceService = jobTaskInstanceService;
+        jobTaskInstance.setJobId(jobId);
+        jobTaskInstance.setJobInstanceId(jobInstanceId);
         task.setJobTaskInstance(jobTaskInstance);
-
     }
 
     @Override
     public JobTaskResult call() throws Exception {
-        jobTaskInstance.setJobInstanceId(getJobInstanceId());
-        jobTaskInstance.setJobId(getJobId());
-        JobTaskInstanceLifeCycleCallback
-                jobTaskInstanceLifeCycleCallback = new JobTaskInstanceLifeCycleCallback(jobTaskInstance);
-
-        return executeWith(jobTaskInstanceLifeCycleCallback);
-
+        return executeWith(new JobTaskInstanceLifeCycleCallback(jobTaskInstance, jobTaskInstanceService));
     }
-
 }

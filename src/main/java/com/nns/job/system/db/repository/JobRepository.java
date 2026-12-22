@@ -1,12 +1,13 @@
 package com.nns.job.system.db.repository;
 
 import com.nns.job.system.db.entity.JobEntity;
+import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 
-@Repository
-public class JobRepository {
+import java.util.Optional;
 
-    public JobEntity findByJobCode(String jobCode){
-        return new JobEntity();
-    }
+@Repository
+public interface JobRepository extends JpaRepository<JobEntity, Long> {
+
+    Optional<JobEntity> findByCode(String code);
 }

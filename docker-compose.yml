@@ -1,0 +1,19 @@
+# Local PostgreSQL for the job system: docker compose up -d
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: jobsystem
+      POSTGRES_USER: jobsystem
+      POSTGRES_PASSWORD: jobsystem   # local development only
+    ports:
+      - "5434:5432"
+    volumes:
+      - jobsystem-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jobsystem -d jobsystem"]
+      interval: 5s
+      retries: 10
+
+volumes:
+  jobsystem-pg:
