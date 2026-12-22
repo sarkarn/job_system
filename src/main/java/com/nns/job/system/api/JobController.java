@@ -1,6 +1,7 @@
 package com.nns.job.system.api;
 
 import com.nns.job.system.core.JobRunner;
+import com.nns.job.system.core.RunTrigger;
 import com.nns.job.system.core.error.JobInactiveException;
 import com.nns.job.system.core.error.JobNotFoundException;
 import com.nns.job.system.db.entity.JobInstance;
@@ -24,7 +25,7 @@ public class JobController {
 
     @PostMapping("/{jobCode}/runs")
     public RunSummary run(@PathVariable String jobCode) {
-        JobInstance instance = jobRunner.run(jobCode);
+        JobInstance instance = jobRunner.run(jobCode, RunTrigger.API);
         return RunSummary.of(jobCode, instance);
     }
 

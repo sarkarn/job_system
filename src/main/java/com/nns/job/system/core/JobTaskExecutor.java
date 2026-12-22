@@ -1,5 +1,7 @@
 package com.nns.job.system.core;
 
+import com.nns.job.system.core.retry.RetryPolicy;
+import com.nns.job.system.core.retry.Sleeper;
 import com.nns.job.system.db.entity.JobTaskInstance;
 import com.nns.job.system.service.JobTaskInstanceService;
 
@@ -11,9 +13,9 @@ public class JobTaskExecutor extends AbstractJobTaskExecutor implements Callable
     private final JobTaskInstance jobTaskInstance = new JobTaskInstance();
     private final JobTaskInstanceService jobTaskInstanceService;
 
-    JobTaskExecutor(Task task, Long jobId, Long jobInstanceId, RetrySettings retrySettings,
+    JobTaskExecutor(Task task, Long jobId, Long jobInstanceId, RetryPolicy retryPolicy, Sleeper sleeper,
                     JobTaskInstanceService jobTaskInstanceService) {
-        super(task, retrySettings);
+        super(task, retryPolicy, sleeper);
         this.jobTaskInstanceService = jobTaskInstanceService;
         jobTaskInstance.setJobId(jobId);
         jobTaskInstance.setJobInstanceId(jobInstanceId);

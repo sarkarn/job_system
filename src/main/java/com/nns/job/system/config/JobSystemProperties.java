@@ -4,13 +4,27 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 import java.time.Duration;
+import java.util.List;
 
-/** Settings under the {@code job-system.*} prefix. */
+/**
+ * Settings under the {@code job-system.*} prefix.
+ *
+ * @param environment name recorded on every run (local, dev, uat, prod, ...)
+ */
 @ConfigurationProperties("job-system")
-public record JobSystemProperties(@DefaultValue TaskSettings task, @DefaultValue PoolSettings pool) {
+public record JobSystemProperties(@DefaultValue("local") String environment,
+                                  @DefaultValue TaskSettings task,
+                                  @DefaultValue PoolSettings pool) {
 
-    /** Retry behaviour for every task. */
-    public record TaskSettings(@DefaultValue("3") int maxAttempts, @DefaultValue("30s") Duration retryDelay) {
+    /**
+     * Default retry policy for tasks; a job can override it (JobFactory.retryPolicy()).
+     * See RetryPolicy for what each setting means.
+     */
+    public record TaskSettings(@DefaultValue("3") int maxAttempts,
+                               @DefaultValue({"10s", "30s", "60s"}) List<Duration> backoff,
+                               @DefaultValue("0.25") double jitter,
+                               @DefaultValue("5m") Duration maxDelay,
+                               @DefaultValue("true") boolean retryUnclassified) {
     }
 
     /** The one thread pool shared by the tasks of all jobs. */

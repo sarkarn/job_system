@@ -3,6 +3,7 @@ package com.nns.job.system;
 import com.nns.job.system.core.JobFactory;
 import com.nns.job.system.core.JobTaskResult;
 import com.nns.job.system.core.RunStatus;
+import com.nns.job.system.core.RunTrigger;
 import com.nns.job.system.core.Task;
 import com.nns.job.system.db.entity.JobEntity;
 import com.nns.job.system.db.entity.JobInstance;
@@ -66,11 +67,14 @@ class JobSystemApplicationTests {
         assertThat(instance.getJobId()).isEqualTo(jobId);
         assertThat(instance.getStatus()).isEqualTo(RunStatus.SUCCEEDED);
         assertThat(instance.getEndTime()).isAfterOrEqualTo(instance.getStartTime());
+        assertThat(instance.getTriggerSource()).isEqualTo(RunTrigger.API);
+        assertThat(instance.getEnvironment()).isEqualTo("test");
 
         List<JobTaskInstance> tasks = jobTaskInstanceRepository.findByJobInstanceId(runId);
         assertThat(tasks).hasSize(10).allSatisfy(task -> {
             assertThat(task.getStatus()).isEqualTo(RunStatus.SUCCEEDED);
             assertThat(task.getJobId()).isEqualTo(jobId);
+            assertThat(task.getAttempts()).isEqualTo(1);
         });
     }
 
@@ -86,9 +90,32 @@ class JobSystemApplicationTests {
         assertThat(instance.getStatus()).isEqualTo(RunStatus.FAILED);
         assertThat(instance.getFailureReason()).startsWith("1 of 2 tasks failed").contains("source unavailable");
 
+        assertThat(instance.getErrorClass()).isEqualTo(IllegalStateException.class.getName());
+
         assertThat(jobTaskInstanceRepository.findByJobInstanceId(runId))
                 .extracting(JobTaskInstance::getStatus)
                 .containsExactlyInAnyOrder(RunStatus.SUCCEEDED, RunStatus.FAILED);
+        JobTaskInstance failed = jobTaskInstanceRepository.findByJobInstanceId(runId).stream()
+                .filter(task -> task.getStatus() == RunStatus.FAILED).findFirst().orElseThrow();
+        assertThat(failed.getAttempts()).isEqualTo(3); // unclassified errors are retried by default
+    }
+
+    @Test
+    void jobWithFailedRecords_endsPartial_withCountersStored() throws Exception {
+        String body = mockMvc.perform(post("/api/jobs/{code}/runs", PartialJobFactory.JOB_CODE))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PARTIAL"))
+                .andExpect(jsonPath("$.recordsRead").value(20))
+                .andExpect(jsonPath("$.recordsLoaded").value(19))
+                .andExpect(jsonPath("$.recordsFailed").value(1))
+                .andExpect(jsonPath("$.trigger").value("API"))
+                .andReturn().getResponse().getContentAsString();
+
+        long runId = ((Number) JsonPath.read(body, "$.runId")).longValue();
+        JobInstance instance = jobInstanceRepository.findById(runId).orElseThrow();
+        assertThat(instance.getStatus()).isEqualTo(RunStatus.PARTIAL);
+        assertThat(instance.getRecordsFailed()).isEqualTo(1);
+        assertThat(instance.getFailureReason()).isEqualTo("1 record failed");
     }
 
     @Test
@@ -123,6 +150,35 @@ class JobSystemApplicationTests {
         InactiveJobFactory inactiveJobFactory() {
             return new InactiveJobFactory();
         }
+
+        @Bean
+        PartialJobFactory partialJobFactory() {
+            return new PartialJobFactory();
+        }
+    }
+
+    /** Two tasks of ten records each; one record fails. */
+    static class PartialJobFactory implements JobFactory {
+        static final String JOB_CODE = "PartialJob";
+
+        @Override
+        public String jobCode() {
+            return JOB_CODE;
+        }
+
+        @Override
+        public List<Task> createTasks() {
+            return List.of(result(JobTaskResult.records(10, 10, 0)), result(JobTaskResult.records(10, 9, 1)));
+        }
+    }
+
+    private static Task result(JobTaskResult result) {
+        return new Task(null) {
+            @Override
+            public JobTaskResult execute() {
+                return result;
+            }
+        };
     }
 
     /** Two tasks: one succeeds, one always fails. */

@@ -5,7 +5,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 @Setter
 @Getter
@@ -41,7 +41,7 @@ public class JobEntity {
     private String lastModifiedBy;
 
     @Column(name = "last_updated_date")
-    private LocalDateTime lastModifiedDateTime;
+    private Instant lastModifiedDateTime;
 
     public boolean active() {
         return "Y".equalsIgnoreCase(isActive);

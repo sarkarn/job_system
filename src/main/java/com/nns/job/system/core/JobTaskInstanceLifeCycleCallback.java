@@ -5,7 +5,7 @@ import com.nns.job.system.service.JobTaskInstanceService;
 import com.nns.job.system.util.ErrorMessages;
 import lombok.extern.slf4j.Slf4j;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 /** Records the start and the end of a task instance. Exactly one of onEnd / onError is called. */
 @Slf4j
@@ -20,7 +20,7 @@ class JobTaskInstanceLifeCycleCallback {
     }
 
     void onStart() {
-        LocalDateTime now = LocalDateTime.now();
+        Instant now = Instant.now();
         jobTaskInstance.setStartTime(now);
         jobTaskInstance.setLastModifiedDateTime(now);
         jobTaskInstance.setStatus(RunStatus.RUNNING);
@@ -28,22 +28,31 @@ class JobTaskInstanceLifeCycleCallback {
         log.debug("Started task instance {}", jobTaskInstance.getId());
     }
 
-    void onEnd() {
-        finish(RunStatus.SUCCEEDED, null);
-        log.debug("Task instance {} succeeded", jobTaskInstance.getId());
+    /** The task finished: SUCCEEDED, or PARTIAL if it reported failed records. */
+    void onEnd(JobTaskResult result) {
+        jobTaskInstance.setRecordsRead(result.getRecordsRead());
+        jobTaskInstance.setRecordsLoaded(result.getRecordsLoaded());
+        jobTaskInstance.setRecordsFailed(result.getRecordsFailed());
+        jobTaskInstance.setPages(result.getPages());
+        RunStatus status = result.status();
+        String reason = status == RunStatus.PARTIAL ? ErrorMessages.failedRecords(result.getRecordsFailed()) : null;
+        finish(status, reason, null);
+        log.debug("Task instance {} {}", jobTaskInstance.getId(), status);
     }
 
     void onError(Throwable error) {
-        finish(RunStatus.FAILED, ErrorMessages.describe(error));
-        log.error("Task instance {} failed", jobTaskInstance.getId(), error);
+        finish(RunStatus.FAILED, ErrorMessages.describe(error), error.getClass().getName());
+        log.error("Task instance {} failed after {} attempt(s)", jobTaskInstance.getId(),
+                jobTaskInstance.getAttempts(), error);
     }
 
-    private void finish(RunStatus status, String failureReason) {
-        LocalDateTime now = LocalDateTime.now();
+    private void finish(RunStatus status, String failureReason, String errorClass) {
+        Instant now = Instant.now();
         jobTaskInstance.setEndTime(now);
         jobTaskInstance.setLastModifiedDateTime(now);
         jobTaskInstance.setStatus(status);
         jobTaskInstance.setFailureReason(failureReason);
+        jobTaskInstance.setErrorClass(errorClass);
         jobTaskInstanceService.updateJobTaskInstance(jobTaskInstance);
     }
 }

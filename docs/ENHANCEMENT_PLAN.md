@@ -17,7 +17,7 @@ Most of the ideas come from the `functionapp_based` proof of concept. The applic
 | D2 | Runtime | **Spring Boot 4.2, Java 21, Gradle 9** (chosen in Phase 0; Boot 3.5 was already out of open-source support) | Boot 2.2 and Java 8 have reached end of life. Spring's `CronExpression` needs Spring 5.3 or later. The old code also used JDK-internal classes (Nashorn, CORBA) that newer JDKs have removed. |
 | D3 | Database | **PostgreSQL for running the app; H2 only for fast unit tests. Flyway for the schema.** | Upserts, savepoints and write-log queries need a real database. Today the schema comes from Hibernate generating it automatically. |
 | D4 | Where job definitions live | **YAML files on the classpath or in an external folder** (`jobs/*.yml`), with Spring profiles for each environment | Files can be reviewed and diffed in git. The `JOB` table keeps a registry row for each job (id, code, active flag) so tracking rows have something to point to. |
-| D5 | Retry and rate limiting | **Resilience4j** (Retry and RateLimiter, set up per job in code; CircuitBreaker later) | One library covers all three, and it can wait as long as a `Retry-After` header asks. |
+| D5 | Retry and rate limiting | **Our own `RetryPolicy` and `RateLimiter`** (changed in Phase 1; Resilience4j was the original choice) | We want our own executors, and each piece is about 60 lines. Our own code lets tests replace sleeping with a fake, and it honours `Retry-After` directly. Resilience4j can still be added later for a circuit breaker. |
 | D6 | Pipeline job inside the existing model | **`PipelineTask extends Task`** | A pipeline job is then just a job with one task, so it reuses the existing lifecycle, tracking and API with no second engine. |
 
 ---
@@ -83,7 +83,7 @@ Notes on how Phase 0 was built:
 - A retry delay of 0 is allowed (`job-system.task.retry-delay`), so tests never sleep.
 
 Follow-ups from the Phase 0 self-review (known, not yet fixed):
-- Times are `LocalDateTime` in the server's time zone. Switch to `Instant` and `TIMESTAMPTZ` in the Phase 1 migration (1.5), before more data builds up.
+- ~~Times are `LocalDateTime` in the server's time zone.~~ Done in Phase 1.
 - If the database is unreachable when a run finishes, its row stays `RUNNING`. The stale-run sweeper (4.6) handles this.
 - Two runs of the same job can overlap (4.2), and the API has no authentication (4.8).
 - If two nodes start against an empty database at the same time, both try to register the same job, and one fails on the unique constraint. Handle this before running more than one node.
@@ -112,7 +112,17 @@ Follow-ups from the Phase 0 self-review (known, not yet fixed):
 
 ---
 
-### Phase 1: Reliability and statuses
+### Phase 1: Reliability and statuses (done)
+
+Notes on how Phase 1 was built:
+- Retry and rate limiting are our own code, not Resilience4j (see D5): `core.retry.RetryPolicy`, `core.retry.Sleeper`, `core.ratelimit.RateLimiter` and `RateLimiterRegistry`.
+- Exceptions that are not one of the three new classes are still retried by default (`job-system.task.retry-unclassified=true`), so existing tasks keep working. New code should throw the specific classes.
+- The default task backoff is now `10s,30s,60s` with 25 % jitter and a 5-minute cap, instead of a fixed 30 s. A job can set its own policy with `JobFactory.retryPolicy()`.
+- Per-job retry settings from YAML come with Phase 2. Until then a job's policy is set in code.
+- `CANCELLED` is left out until cancelling exists (4.3), and `dry_run` until dry runs exist (3.6).
+- The trigger column is `trigger_source`, because `trigger` is a reserved word in SQL.
+- Times are now `Instant` / `TIMESTAMPTZ`. Existing rows were converted correctly: a run written at 14:51 local time (UTC-6) reads 20:51 UTC.
+
 
 **Goal:** retries are driven by the type of error and set in config, and run tracking is detailed enough for pipeline jobs.
 

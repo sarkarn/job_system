@@ -1,6 +1,7 @@
 package com.nns.job.system.db.entity;
 
 import com.nns.job.system.core.RunStatus;
+import com.nns.job.system.core.RunTrigger;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -8,7 +9,7 @@ import lombok.Setter;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 @Setter
 @Getter
@@ -30,15 +31,39 @@ public class JobInstance {
     @Column(name = "STATUS", nullable = false)
     private RunStatus status;
 
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "TRIGGER_SOURCE")
+    private RunTrigger triggerSource;
+
+    @Column(name = "ENVIRONMENT")
+    private String environment;
+
+    @Column(name = "RECORDS_READ", nullable = false)
+    private long recordsRead;
+
+    @Column(name = "RECORDS_LOADED", nullable = false)
+    private long recordsLoaded;
+
+    @Column(name = "RECORDS_FAILED", nullable = false)
+    private long recordsFailed;
+
+    @Column(name = "PAGES", nullable = false)
+    private int pages;
+
     @Column(name = "FAILURE_REASON", length = 4000)
     private String failureReason;
 
+    /** Class of the error that failed the run (the first failed task's, if several failed). */
+    @Column(name = "ERROR_CLASS")
+    private String errorClass;
+
     @Column(name = "start_time")
-    private LocalDateTime startTime;
+    private Instant startTime;
 
     @Column(name = "end_time")
-    private LocalDateTime endTime;
+    private Instant endTime;
 
     @Column(name = "last_updated_date")
-    private LocalDateTime lastModifiedDateTime;
+    private Instant lastModifiedDateTime;
 }

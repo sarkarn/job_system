@@ -1,5 +1,9 @@
 package com.nns.job.system.core;
 
+import com.nns.job.system.core.error.NonRetryableException;
+import com.nns.job.system.core.error.RetryableException;
+import com.nns.job.system.core.retry.RetryPolicy;
+import com.nns.job.system.core.retry.Sleeper;
 import com.nns.job.system.db.entity.JobEntity;
 import com.nns.job.system.db.entity.JobInstance;
 import com.nns.job.system.db.entity.JobTaskInstance;
@@ -27,8 +31,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JobExecutorTest {
 
-    private static final RetrySettings THREE_ATTEMPTS_NO_DELAY = new RetrySettings(3, Duration.ZERO);
+    /** Retries everything, three attempts, no waiting: the old behaviour with a zero delay. */
+    private static final RetryPolicy THREE_ATTEMPTS_NO_DELAY =
+            new RetryPolicy(3, List.of(Duration.ZERO), 0, Duration.ZERO, true);
 
+    private final List<Duration> sleeps = Collections.synchronizedList(new ArrayList<>());
+    private final Sleeper recordingSleeper = sleeps::add;
     private final FakeJobInstanceService jobInstances = new FakeJobInstanceService();
     private final FakeJobTaskInstanceService taskInstances = new FakeJobTaskInstanceService();
     private ExecutorService pool;
@@ -175,7 +183,7 @@ class JobExecutorTest {
                 () -> {
                     throw new AssertionError("fatal");
                 },
-                List::of), taskExecutor, THREE_ATTEMPTS_NO_DELAY, jobInstances, taskInstances);
+                List::of), RunTrigger.MANUAL, dependencies(THREE_ATTEMPTS_NO_DELAY));
 
         assertThatThrownBy(executor::execute).isInstanceOf(AssertionError.class);
         assertThat(jobInstances.last.getStatus()).isEqualTo(RunStatus.FAILED);
@@ -213,14 +221,177 @@ class JobExecutorTest {
         assertThat(taskInstances.all().get(0).getFailureReason()).hasSize(ErrorMessages.MAX_LENGTH);
     }
 
+    // ------------------------------------------------------------------ Phase 1: retry by error class
+
+    @Test
+    void retryableError_isRetriedWithTheBackoffSchedule() {
+        AtomicInteger attempts = new AtomicInteger();
+        Task task = throwing(attempts, () -> new RetryableException("HTTP 503"));
+        RetryPolicy policy = policy(4, false, Duration.ofSeconds(1), Duration.ofSeconds(2));
+
+        JobInstance result = runWithDefaultPolicy(factory(null, () -> List.of(task)), policy);
+
+        assertThat(result.getStatus()).isEqualTo(RunStatus.FAILED);
+        assertThat(attempts).hasValue(4);
+        // The last backoff entry repeats; no wait after the final attempt.
+        assertThat(sleeps).containsExactly(Duration.ofSeconds(1), Duration.ofSeconds(2), Duration.ofSeconds(2));
+        assertThat(taskInstances.all()).singleElement().satisfies(instance -> {
+            assertThat(instance.getAttempts()).isEqualTo(4);
+            assertThat(instance.getErrorClass()).isEqualTo(RetryableException.class.getName());
+        });
+        assertThat(result.getErrorClass()).isEqualTo(RetryableException.class.getName());
+    }
+
+    @Test
+    void retryAfter_longerThanTheBackoff_isHonoured() {
+        AtomicInteger attempts = new AtomicInteger();
+        Task task = throwing(attempts,
+                () -> new RetryableException("HTTP 429", null, Duration.ofSeconds(45)));
+
+        runWithDefaultPolicy(factory(null, () -> List.of(task)), policy(2, false, Duration.ofSeconds(1)));
+
+        assertThat(sleeps).containsExactly(Duration.ofSeconds(45));
+    }
+
+    @Test
+    void nonRetryableError_failsOnTheFirstAttempt() {
+        AtomicInteger attempts = new AtomicInteger();
+        Task task = throwing(attempts, () -> new NonRetryableException("HTTP 401: bad credentials"));
+
+        JobInstance result = run(factory(null, () -> List.of(task)));
+
+        assertThat(result.getStatus()).isEqualTo(RunStatus.FAILED);
+        assertThat(attempts).hasValue(1);
+        assertThat(sleeps).isEmpty();
+        assertThat(taskInstances.all().get(0).getAttempts()).isEqualTo(1);
+        assertThat(result.getErrorClass()).isEqualTo(NonRetryableException.class.getName());
+    }
+
+    @Test
+    void unclassifiedError_isNotRetried_whenThePolicySaysSo() {
+        AtomicInteger attempts = new AtomicInteger();
+        Task task = throwing(attempts, () -> new IllegalStateException("bug"));
+
+        runWithDefaultPolicy(factory(null, () -> List.of(task)), policy(3, false, Duration.ofSeconds(1)));
+
+        assertThat(attempts).hasValue(1);
+    }
+
+    @Test
+    void interruptedTask_isNotRetried_evenIfItWrapsTheInterrupt() {
+        AtomicInteger attempts = new AtomicInteger();
+        Task task = new Task(null) {
+            @Override
+            public JobTaskResult execute() {
+                attempts.incrementAndGet();
+                Thread.currentThread().interrupt(); // as if the run had been cancelled mid-call
+                throw new IllegalStateException("wrapped: java.lang.InterruptedException");
+            }
+        };
+
+        JobInstance result = run(factory(null, () -> List.of(task)));
+
+        assertThat(result.getStatus()).isEqualTo(RunStatus.FAILED);
+        assertThat(attempts).hasValue(1);
+        assertThat(sleeps).isEmpty();
+    }
+
+    @Test
+    void jobsOwnRetryPolicy_overridesTheDefault() {
+        AtomicInteger attempts = new AtomicInteger();
+        Task task = throwing(attempts, () -> new RetryableException("timeout"));
+
+        run(factory(null, RetryPolicy.noRetry(), () -> List.of(task)));
+
+        assertThat(attempts).hasValue(1);
+    }
+
+    // ------------------------------------------------------------------ Phase 1: PARTIAL and counters
+
+    @Test
+    void failedRecords_makeTheTaskAndTheJobPartial_andCountersAreSummed() {
+        JobInstance result = run(factory(null, () -> List.of(
+                returning(new JobTaskResult(100, 98, 2, 1)),
+                returning(new JobTaskResult(50, 50, 0, 2)))));
+
+        assertThat(result.getStatus()).isEqualTo(RunStatus.PARTIAL);
+        assertThat(result.getRecordsRead()).isEqualTo(150);
+        assertThat(result.getRecordsLoaded()).isEqualTo(148);
+        assertThat(result.getRecordsFailed()).isEqualTo(2);
+        assertThat(result.getPages()).isEqualTo(3);
+        assertThat(result.getFailureReason()).isEqualTo("2 records failed");
+        assertThat(result.getErrorClass()).isNull();
+        assertThat(taskInstances.all()).extracting(JobTaskInstance::getStatus)
+                .containsExactlyInAnyOrder(RunStatus.PARTIAL, RunStatus.SUCCEEDED);
+        JobTaskInstance partial = taskInstances.all().stream()
+                .filter(t -> t.getStatus() == RunStatus.PARTIAL).findFirst().orElseThrow();
+        assertThat(partial.getRecordsFailed()).isEqualTo(2);
+        assertThat(partial.getFailureReason()).isEqualTo("2 records failed");
+    }
+
+    @Test
+    void aFailedTask_outranksPartialTasks() {
+        JobInstance result = run(factory(null, () -> List.of(
+                returning(JobTaskResult.records(10, 9, 1)),
+                throwing(new AtomicInteger(), () -> new NonRetryableException("down")))));
+
+        assertThat(result.getStatus()).isEqualTo(RunStatus.FAILED);
+        assertThat(result.getRecordsFailed()).isEqualTo(1);
+        assertThat(result.getFailureReason()).startsWith("1 of 2 tasks failed");
+    }
+
+    @Test
+    void triggerAndEnvironment_areRecorded() {
+        JobInstance result = run(factory(null, List::of));
+
+        assertThat(result.getTriggerSource()).isEqualTo(RunTrigger.MANUAL);
+        assertThat(result.getEnvironment()).isEqualTo("unit-test");
+    }
+
     // ------------------------------------------------------------------ helpers
 
     private JobInstance run(JobFactory factory) {
-        return new JobExecutor(job, factory, taskExecutor, THREE_ATTEMPTS_NO_DELAY, jobInstances, taskInstances)
-                .execute();
+        return runWithDefaultPolicy(factory, THREE_ATTEMPTS_NO_DELAY);
+    }
+
+    private JobInstance runWithDefaultPolicy(JobFactory factory, RetryPolicy defaultPolicy) {
+        return new JobExecutor(job, factory, RunTrigger.MANUAL, dependencies(defaultPolicy)).execute();
+    }
+
+    private JobExecutor.Dependencies dependencies(RetryPolicy defaultPolicy) {
+        return new JobExecutor.Dependencies(taskExecutor, defaultPolicy, recordingSleeper, "unit-test",
+                jobInstances, taskInstances);
+    }
+
+    private static RetryPolicy policy(int maxAttempts, boolean retryUnclassified, Duration... backoff) {
+        return new RetryPolicy(maxAttempts, List.of(backoff), 0, Duration.ofMinutes(5), retryUnclassified);
+    }
+
+    private static Task throwing(AtomicInteger attempts, Supplier<RuntimeException> error) {
+        return new Task(null) {
+            @Override
+            public JobTaskResult execute() {
+                attempts.incrementAndGet();
+                throw error.get();
+            }
+        };
+    }
+
+    private static Task returning(JobTaskResult result) {
+        return new Task(null) {
+            @Override
+            public JobTaskResult execute() {
+                return result;
+            }
+        };
     }
 
     private static JobFactory factory(JobInstancePreExecuteCallback pre, Supplier<List<Task>> tasks) {
+        return factory(pre, null, tasks);
+    }
+
+    private static JobFactory factory(JobInstancePreExecuteCallback pre, RetryPolicy retryPolicy,
+                                      Supplier<List<Task>> tasks) {
         return new JobFactory() {
             @Override
             public String jobCode() {
@@ -230,6 +401,11 @@ class JobExecutorTest {
             @Override
             public JobInstancePreExecuteCallback preExecuteCallback() {
                 return pre;
+            }
+
+            @Override
+            public RetryPolicy retryPolicy() {
+                return retryPolicy;
             }
 
             @Override

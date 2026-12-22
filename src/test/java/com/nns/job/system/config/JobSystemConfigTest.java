@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
@@ -52,8 +53,8 @@ class JobSystemConfigTest {
     }
 
     private static ThreadPoolTaskExecutor pool(int core, int max, int queue) {
-        JobSystemProperties properties = new JobSystemProperties(
-                new JobSystemProperties.TaskSettings(1, Duration.ZERO),
+        JobSystemProperties properties = new JobSystemProperties("test",
+                new JobSystemProperties.TaskSettings(1, List.of(Duration.ZERO), 0, Duration.ZERO, true),
                 new JobSystemProperties.PoolSettings(core, max, queue));
         ThreadPoolTaskExecutor executor = new JobSystemConfig().jobTaskExecutor(properties);
         executor.initialize();

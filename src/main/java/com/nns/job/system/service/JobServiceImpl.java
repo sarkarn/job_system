@@ -9,7 +9,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 @Slf4j
 @Service
@@ -42,7 +42,7 @@ public class JobServiceImpl implements JobService {
             job.setName(jobName);
             job.setIsActive("Y");
             job.setLastModifiedBy("system");
-            job.setLastModifiedDateTime(LocalDateTime.now());
+            job.setLastModifiedDateTime(Instant.now());
             log.info("Registering job '{}'", jobCode);
             return jobRepository.save(job);
         });

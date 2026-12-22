@@ -1,8 +1,11 @@
 package com.nns.job.system.core;
 
 import com.nns.job.system.config.JobSystemConfig;
+import com.nns.job.system.config.JobSystemProperties;
 import com.nns.job.system.core.error.JobInactiveException;
 import com.nns.job.system.core.error.JobNotFoundException;
+import com.nns.job.system.core.retry.RetryPolicy;
+import com.nns.job.system.core.retry.Sleeper;
 import com.nns.job.system.db.entity.JobEntity;
 import com.nns.job.system.db.entity.JobInstance;
 import com.nns.job.system.service.JobInstanceService;
@@ -24,27 +27,24 @@ public class JobRunner {
 
     private final Map<String, JobFactory> factories;
     private final JobService jobService;
-    private final JobInstanceService jobInstanceService;
-    private final JobTaskInstanceService jobTaskInstanceService;
-    private final AsyncTaskExecutor taskExecutor;
-    private final RetrySettings retrySettings;
+    private final JobExecutor.Dependencies executorDependencies;
 
     public JobRunner(List<JobFactory> factories,
                      JobService jobService,
                      JobInstanceService jobInstanceService,
                      JobTaskInstanceService jobTaskInstanceService,
                      @Qualifier(JobSystemConfig.TASK_EXECUTOR) AsyncTaskExecutor taskExecutor,
-                     RetrySettings retrySettings) {
+                     RetryPolicy defaultRetryPolicy,
+                     Sleeper sleeper,
+                     JobSystemProperties properties) {
         this.factories = factories.stream().collect(Collectors.toMap(JobFactory::jobCode, Function.identity(),
                 (a, b) -> {
                     throw new IllegalStateException("Two job factories use the job code '" + a.jobCode() + "': "
                             + a.getClass().getName() + " and " + b.getClass().getName());
                 }));
         this.jobService = jobService;
-        this.jobInstanceService = jobInstanceService;
-        this.jobTaskInstanceService = jobTaskInstanceService;
-        this.taskExecutor = taskExecutor;
-        this.retrySettings = retrySettings;
+        this.executorDependencies = new JobExecutor.Dependencies(taskExecutor, defaultRetryPolicy, sleeper,
+                properties.environment(), jobInstanceService, jobTaskInstanceService);
     }
 
     public Collection<JobFactory> jobFactories() {
@@ -54,11 +54,11 @@ public class JobRunner {
     /**
      * Runs the job and waits until all its tasks have finished.
      *
-     * @return the finished job instance, SUCCEEDED or FAILED
+     * @return the finished job instance: SUCCEEDED, PARTIAL or FAILED
      * @throws JobNotFoundException if no job has this code
      * @throws JobInactiveException if the job is switched off
      */
-    public JobInstance run(String jobCode) {
+    public JobInstance run(String jobCode, RunTrigger trigger) {
         JobFactory factory = factories.get(jobCode);
         if (factory == null) {
             throw new JobNotFoundException(jobCode);
@@ -69,10 +69,9 @@ public class JobRunner {
         }
 
         // No-ops until Phase 4 turns them into a scheduled clean-up.
-        jobTaskInstanceService.deleteTaskInstanceOlderThanNinetyDays();
-        jobInstanceService.deleteJobInstanceOlderThanNinetyDays();
+        executorDependencies.jobTaskInstanceService().deleteTaskInstanceOlderThanNinetyDays();
+        executorDependencies.jobInstanceService().deleteJobInstanceOlderThanNinetyDays();
 
-        return new JobExecutor(job, factory, taskExecutor, retrySettings, jobInstanceService, jobTaskInstanceService)
-                .execute();
+        return new JobExecutor(job, factory, trigger, executorDependencies).execute();
     }
 }

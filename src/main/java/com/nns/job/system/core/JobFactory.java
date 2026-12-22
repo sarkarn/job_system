@@ -1,5 +1,7 @@
 package com.nns.job.system.core;
 
+import com.nns.job.system.core.retry.RetryPolicy;
+
 import java.util.List;
 
 /**
@@ -18,6 +20,14 @@ public interface JobFactory {
 
     /** Runs once per job instance before any task starts; may be {@code null}. */
     default JobInstancePreExecuteCallback preExecuteCallback() {
+        return null;
+    }
+
+    /**
+     * Retry policy for this job's tasks; {@code null} (the default) uses the {@code job-system.task.*}
+     * settings.
+     */
+    default RetryPolicy retryPolicy() {
         return null;
     }
 

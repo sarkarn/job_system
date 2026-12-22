@@ -16,14 +16,25 @@ curl -X POST http://localhost:8080/api/jobs/TestJob/runs
 ```
 
 The database connection can be overridden with `JOB_DB_URL`, `JOB_DB_USERNAME` and `JOB_DB_PASSWORD`.
-Task retries and the task thread pool are set with the `job-system.*` properties in `application.properties`.
+Task retries, the task thread pool and the environment name recorded on each run are set with the `job-system.*` properties in `application.properties`.
 
 # Defining a job
 Implement `JobFactory` as a Spring bean. Its `createTasks()` returns new `Task` objects for each run; the tasks run in parallel on a shared thread pool.
 A JOB row is created for the job at startup if there isn't one; set `JOB.IS_ACTIVE` to `N` to switch it off.
 See `exec/TestJobFactory` for an example.
 
-`POST /api/jobs/{jobCode}/runs` runs the job and returns when it has finished, with the run id and status (`SUCCEEDED` or `FAILED`).
+A task returns a `JobTaskResult`. Tasks that process records report how many they read, loaded and failed (`JobTaskResult.records(read, loaded, failed)`); failed records make the task and its job `PARTIAL`.
+
+When a task throws, the class of the exception decides what happens:
+- `RetryableException` (timeouts, HTTP 429/5xx): retried with backoff. Pass `retryAfter` to wait at least that long.
+- `NonRetryableException` (bad config, HTTP 4xx): fails at once.
+- `RecordRejectedException`: meant to be caught by the task, which counts the record as failed and carries on.
+- Anything else is retried unless `job-system.task.retry-unclassified=false`.
+
+The default retry policy comes from `job-system.task.*`; a job can override it with `JobFactory.retryPolicy()`.
+To keep calls to a shared system under a limit, take a limiter from `RateLimiterRegistry.forKey(name, perMinute)` and call `acquire()` before each call.
+
+`POST /api/jobs/{jobCode}/runs` runs the job and returns when it has finished, with the run id, status (`SUCCEEDED`, `PARTIAL` or `FAILED`) and record counts. Times are UTC.
 It returns 404 for an unknown job and 409 for an inactive one.
 
 

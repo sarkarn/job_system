@@ -5,9 +5,9 @@ import com.nns.job.system.service.JobInstanceService;
 import com.nns.job.system.util.ErrorMessages;
 import lombok.extern.slf4j.Slf4j;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
-/** Records the start and the end of a job instance. Exactly one of onEnd / onError is called. */
+/** Records the start and the end of a job instance. {@link #onFinish} is called exactly once. */
 @Slf4j
 class JobInstanceLifeCycleCallback {
 
@@ -20,31 +20,34 @@ class JobInstanceLifeCycleCallback {
     }
 
     JobInstance onStart() {
-        LocalDateTime now = LocalDateTime.now();
+        Instant now = Instant.now();
         jobInstance.setStartTime(now);
         jobInstance.setLastModifiedDateTime(now);
         jobInstance.setStatus(RunStatus.RUNNING);
         jobInstanceService.createJobInstance(jobInstance);
-        log.info("Started job instance {} (job id {})", jobInstance.getId(), jobInstance.getJobId());
+        log.info("Started job instance {} (job id {}, trigger {}, environment {})", jobInstance.getId(),
+                jobInstance.getJobId(), jobInstance.getTriggerSource(), jobInstance.getEnvironment());
         return jobInstance;
     }
 
-    void onEnd() {
-        finish(RunStatus.SUCCEEDED, null);
-        log.info("Job instance {} succeeded", jobInstance.getId());
-    }
-
-    void onError(String reason) {
-        finish(RunStatus.FAILED, ErrorMessages.truncate(reason));
-        log.error("Job instance {} failed: {}", jobInstance.getId(), reason);
-    }
-
-    private void finish(RunStatus status, String failureReason) {
-        LocalDateTime now = LocalDateTime.now();
+    void onFinish(JobOutcome outcome) {
+        Instant now = Instant.now();
         jobInstance.setEndTime(now);
         jobInstance.setLastModifiedDateTime(now);
-        jobInstance.setStatus(status);
-        jobInstance.setFailureReason(failureReason);
+        jobInstance.setStatus(outcome.status());
+        jobInstance.setRecordsRead(outcome.recordsRead());
+        jobInstance.setRecordsLoaded(outcome.recordsLoaded());
+        jobInstance.setRecordsFailed(outcome.recordsFailed());
+        jobInstance.setPages(outcome.pages());
+        jobInstance.setFailureReason(ErrorMessages.truncate(outcome.failureReason()));
+        jobInstance.setErrorClass(outcome.errorClass());
         jobInstanceService.updateJobInstance(jobInstance);
+
+        if (outcome.status() == RunStatus.FAILED) {
+            log.error("Job instance {} failed: {}", jobInstance.getId(), outcome.failureReason());
+        } else {
+            log.info("Job instance {} {}: read {}, loaded {}, failed {}", jobInstance.getId(), outcome.status(),
+                    outcome.recordsRead(), outcome.recordsLoaded(), outcome.recordsFailed());
+        }
     }
 }

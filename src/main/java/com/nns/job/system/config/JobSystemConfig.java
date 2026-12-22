@@ -1,6 +1,7 @@
 package com.nns.job.system.config;
 
-import com.nns.job.system.core.RetrySettings;
+import com.nns.job.system.core.retry.RetryPolicy;
+import com.nns.job.system.core.retry.Sleeper;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
@@ -44,8 +45,16 @@ public class JobSystemConfig {
         task.run();
     }
 
+    /** The retry policy for jobs that don't define their own. */
     @Bean
-    public RetrySettings taskRetrySettings(JobSystemProperties properties) {
-        return new RetrySettings(properties.task().maxAttempts(), properties.task().retryDelay());
+    public RetryPolicy defaultRetryPolicy(JobSystemProperties properties) {
+        JobSystemProperties.TaskSettings task = properties.task();
+        return new RetryPolicy(task.maxAttempts(), task.backoff(), task.jitter(), task.maxDelay(),
+                task.retryUnclassified());
+    }
+
+    @Bean
+    public Sleeper sleeper() {
+        return Sleeper.THREAD_SLEEP;
     }
 }

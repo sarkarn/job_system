@@ -13,6 +13,11 @@ public final class ErrorMessages {
         return error == null ? null : truncate(error.toString());
     }
 
+    /** "1 record failed" / "3 records failed". */
+    public static String failedRecords(long count) {
+        return count + (count == 1 ? " record failed" : " records failed");
+    }
+
     public static String truncate(String text) {
         if (text == null || text.length() <= MAX_LENGTH) {
             return text;

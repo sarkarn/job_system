@@ -1,5 +1,7 @@
 package com.nns.job.system.core;
 
+import com.nns.job.system.core.retry.RetryPolicy;
+import com.nns.job.system.core.retry.Sleeper;
 import com.nns.job.system.db.entity.JobEntity;
 import com.nns.job.system.db.entity.JobInstance;
 import com.nns.job.system.service.JobInstanceService;
@@ -15,89 +17,82 @@ import java.util.concurrent.Future;
 
 /**
  * Runs one instance of a job: records the instance, runs the pre-execute callback, runs all
- * tasks in parallel on the given executor, waits for every one of them, and records the result.
- * The job succeeds only if every task succeeds.
+ * tasks in parallel on the task pool, waits for every one of them, and records the outcome
+ * (see {@link JobOutcome} for how the status is decided).
  */
 @Slf4j
 public class JobExecutor {
 
+    /** What every job execution needs, shared across runs. */
+    record Dependencies(AsyncTaskExecutor taskExecutor,
+                        RetryPolicy defaultRetryPolicy,
+                        Sleeper sleeper,
+                        String environment,
+                        JobInstanceService jobInstanceService,
+                        JobTaskInstanceService jobTaskInstanceService) {
+    }
+
     private final JobEntity job;
     private final JobFactory jobFactory;
-    private final AsyncTaskExecutor taskExecutor;
-    private final RetrySettings retrySettings;
-    private final JobInstanceService jobInstanceService;
-    private final JobTaskInstanceService jobTaskInstanceService;
+    private final RunTrigger trigger;
+    private final Dependencies deps;
 
-    JobExecutor(JobEntity job, JobFactory jobFactory, AsyncTaskExecutor taskExecutor, RetrySettings retrySettings,
-                JobInstanceService jobInstanceService, JobTaskInstanceService jobTaskInstanceService) {
+    JobExecutor(JobEntity job, JobFactory jobFactory, RunTrigger trigger, Dependencies deps) {
         this.job = job;
         this.jobFactory = jobFactory;
-        this.taskExecutor = taskExecutor;
-        this.retrySettings = retrySettings;
-        this.jobInstanceService = jobInstanceService;
-        this.jobTaskInstanceService = jobTaskInstanceService;
+        this.trigger = trigger;
+        this.deps = deps;
     }
 
     /** Runs the job to completion and returns the finished job instance. */
     public JobInstance execute() {
         JobInstance jobInstance = new JobInstance();
         jobInstance.setJobId(job.getId());
-        JobInstanceLifeCycleCallback lifeCycle = new JobInstanceLifeCycleCallback(jobInstance, jobInstanceService);
+        jobInstance.setTriggerSource(trigger);
+        jobInstance.setEnvironment(deps.environment());
+        JobInstanceLifeCycleCallback lifeCycle = new JobInstanceLifeCycleCallback(jobInstance, deps.jobInstanceService());
         lifeCycle.onStart();
 
-        String failure;
+        JobOutcome outcome = new JobOutcome();
         try {
-            failure = runTasks(jobInstance.getId());
+            runTasks(jobInstance.getId(), outcome);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            failure = "Interrupted while waiting for tasks to finish";
+            outcome.jobFailed("Interrupted while waiting for tasks to finish", ex);
         } catch (Exception ex) {
-            failure = ErrorMessages.describe(ex);
+            outcome.jobFailed(ErrorMessages.describe(ex), ex);
         } catch (Error err) {
-            lifeCycle.onError(ErrorMessages.describe(err));
+            outcome.jobFailed(ErrorMessages.describe(err), err);
+            lifeCycle.onFinish(outcome);
             throw err;
         }
-
-        if (failure == null) {
-            lifeCycle.onEnd();
-        } else {
-            lifeCycle.onError(failure);
-        }
+        lifeCycle.onFinish(outcome);
         return jobInstance;
     }
 
-    /** Returns null if every task succeeded, otherwise a description of the failure. */
-    private String runTasks(Long jobInstanceId) throws Exception {
+    private void runTasks(Long jobInstanceId, JobOutcome outcome) throws Exception {
         JobInstancePreExecuteCallback preExecuteCallback = jobFactory.preExecuteCallback();
         if (preExecuteCallback != null) {
             preExecuteCallback.beforeStart();
         }
 
+        RetryPolicy jobPolicy = jobFactory.retryPolicy();
+        RetryPolicy retryPolicy = jobPolicy != null ? jobPolicy : deps.defaultRetryPolicy();
         List<Task> tasks = jobFactory.createTasks();
         List<Future<JobTaskResult>> futures = new ArrayList<>(tasks.size());
         try {
             for (Task task : tasks) {
-                JobTaskExecutor taskRunner =
-                        new JobTaskExecutor(task, job.getId(), jobInstanceId, retrySettings, jobTaskInstanceService);
-                futures.add(taskExecutor.submit(taskRunner));
+                JobTaskExecutor taskRunner = new JobTaskExecutor(task, job.getId(), jobInstanceId, retryPolicy,
+                        deps.sleeper(), deps.jobTaskInstanceService());
+                futures.add(deps.taskExecutor().submit(taskRunner));
             }
-
-            int failed = 0;
-            String firstFailure = null;
             for (Future<JobTaskResult> future : futures) {
                 try {
-                    future.get();
+                    outcome.taskSucceeded(future.get());
                 } catch (ExecutionException ex) {
-                    failed++;
-                    if (firstFailure == null) {
-                        firstFailure = ErrorMessages.describe(ex.getCause());
-                    }
+                    outcome.taskFailed(ex.getCause());
                 }
             }
-            if (failed == 0) {
-                return null;
-            }
-            return failed + " of " + tasks.size() + " tasks failed. First failure: " + firstFailure;
         } finally {
             // Only has an effect when we stop early (interrupted, or a task could not be submitted).
             futures.forEach(future -> future.cancel(true));
