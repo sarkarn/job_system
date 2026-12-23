@@ -146,7 +146,26 @@ public class DefinitionLoader {
         } catch (IllegalArgumentException ex) {
             throw new IllegalArgumentException("destination: " + ex.getMessage(), ex);
         }
+        Incremental incremental = definition.incremental();
+        if (incremental != null) {
+            try {
+                sourceBinding.checkIncremental(incremental.field());
+            } catch (IllegalArgumentException ex) {
+                throw new IllegalArgumentException("incremental.field: " + ex.getMessage(), ex);
+            }
+        } else if (mentionsWatermark(definition.source().options())) {
+            throw new IllegalArgumentException("source: {{watermark}} is used but the job has no incremental section");
+        }
         return new ResolvedJob(definition, jobType, file, sourceBinding, destinationBinding);
+    }
+
+    private static boolean mentionsWatermark(Object node) {
+        return switch (node) {
+            case String text -> text.contains("{{watermark}}");
+            case Map<?, ?> map -> map.values().stream().anyMatch(DefinitionLoader::mentionsWatermark);
+            case List<?> list -> list.stream().anyMatch(DefinitionLoader::mentionsWatermark);
+            case null, default -> false;
+        };
     }
 
     private static <O> DestinationBinding<O> bindDestination(DestinationConnector<O> connector,

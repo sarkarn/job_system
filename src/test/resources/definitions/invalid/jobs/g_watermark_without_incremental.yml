@@ -1,0 +1,3 @@
+jobCode: watermark_without_incremental
+source: {connectionRef: orders_api, path: /orders, params: {since: "{{watermark}}"}}
+destination: {connectionRef: warehouse_pg, table: orders, keyColumns: [id]}

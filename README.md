@@ -91,6 +91,26 @@ performance: {pageSize: 500, maxAttempts: 4, backoffSeconds: [1, 2, 4], rateLimi
 - Mistakes in any definition stop the application at startup, with a message per problem naming the file, job and field.
 - `./gradlew test` runs the Postgres tests with Testcontainers when Docker is available and skips them otherwise.
 
+## Incremental loads, failures and re-runs
+
+```yaml
+incremental: {field: updated_at, type: timestamp, initial: "2000-01-01T00:00:00Z"}   # type: timestamp | number | string
+source:
+  params: {updated_since: "{{watermark}}"}     # REST: the watermark goes where the API wants it
+errorHandling:
+  strategy: continue_on_error                  # or fail_fast
+  maxFailedRecords: 100                        # optional
+  watermarkPolicy: hold_on_failure             # or advance_past_failures
+tracking: {writeLogScope: batch, logPayloads: false}   # writeLogScope: none | batch | record
+```
+
+- Each run reads records whose `field` is greater than the last successful run's watermark (the highest value it loaded), or `initial` the first time. A Postgres source filters on the column itself.
+- With `hold_on_failure`, a run with failed records leaves the watermark where it was, so the next run reads them again. A `FAILED` run or a dry run never moves it.
+- If the database refuses a batch because of bad data, the batch is written again row by row: good rows are kept, bad rows are counted as failed.
+- Every failed record is written to `JOB_WRITE_LOG` with its stage (`TRANSFORM` or `LOAD`), record key (`transform.recordKeyPath`, default `id`) and error. Source data is stored only with `logPayloads: true`.
+- `POST /api/jobs/{code}/runs` takes an optional body: `{"overrides": {"dryRun": true}}` reads and transforms without writing anything; `{"overrides": {"watermark": "2026-01-01T00:00:00Z"}}` starts from another watermark.
+- After each page the run's progress is saved. `POST /api/runs/{runId}/resume` starts a new run that carries on from where a failed run stopped. Only the job's latest run can be resumed; use `mode: upsert` so the page that was in progress is not written twice.
+
 
 
 # License

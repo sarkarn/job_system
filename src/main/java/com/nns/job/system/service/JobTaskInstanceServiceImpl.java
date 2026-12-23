@@ -4,6 +4,8 @@ import com.nns.job.system.db.entity.JobTaskInstance;
 import com.nns.job.system.db.repository.JobTaskInstanceRepository;
 import org.springframework.stereotype.Service;
 
+import java.util.List;
+
 @Service
 public class JobTaskInstanceServiceImpl implements JobTaskInstanceService {
 
@@ -21,6 +23,11 @@ public class JobTaskInstanceServiceImpl implements JobTaskInstanceService {
     @Override
     public JobTaskInstance updateJobTaskInstance(JobTaskInstance jobTaskInstance) {
         return jobTaskInstanceRepository.save(jobTaskInstance);
+    }
+
+    @Override
+    public List<JobTaskInstance> findByJobInstanceId(Long jobInstanceId) {
+        return jobTaskInstanceRepository.findByJobInstanceId(jobInstanceId);
     }
 
     @Override

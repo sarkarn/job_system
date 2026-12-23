@@ -4,6 +4,8 @@ import com.nns.job.system.db.entity.JobInstance;
 import com.nns.job.system.db.repository.JobInstanceRepository;
 import org.springframework.stereotype.Service;
 
+import java.util.Optional;
+
 @Service
 public class JobInstanceServiceImpl implements JobInstanceService {
 
@@ -21,6 +23,22 @@ public class JobInstanceServiceImpl implements JobInstanceService {
     @Override
     public JobInstance updateJobInstance(JobInstance jobInstance) {
         return jobInstanceRepository.save(jobInstance);
+    }
+
+    @Override
+    public Optional<JobInstance> findById(Long id) {
+        return jobInstanceRepository.findById(id);
+    }
+
+    @Override
+    public Optional<JobInstance> findLatestRun(Long jobId) {
+        return jobInstanceRepository.findFirstByJobIdAndDryRunFalseOrderByIdDesc(jobId);
+    }
+
+    @Override
+    public Optional<String> lastWatermark(Long jobId) {
+        return jobInstanceRepository.findFirstByJobIdAndDryRunFalseAndNewWatermarkIsNotNullOrderByIdDesc(jobId)
+                .map(JobInstance::getNewWatermark);
     }
 
     @Override

@@ -1,6 +1,7 @@
 package com.nns.job.system.connector.jdbc;
 
 import com.nns.job.system.connector.DestinationWriter;
+import com.nns.job.system.connector.LoadResult;
 import com.nns.job.system.connector.Page;
 import com.nns.job.system.connector.SourceReader;
 import com.nns.job.system.core.error.NonRetryableException;
@@ -120,28 +121,49 @@ class PostgresConnectorsTest {
     }
 
     @Test
-    void aFailedBatch_isRolledBack_asAWhole() throws Exception {
+    void aBatchWithBadRows_isWrittenRowByRow_keepingTheGoodRows() throws Exception {
         DestinationWriter writer = writer("insert", null, "");
         writer.write(List.of(row("id", 1L, "name", "Ann")));
 
-        assertThatThrownBy(() -> writer.write(List.of(row("id", 2L, "name", "Bob"), row("id", 1L, "name", "Dup"))))
-                .isInstanceOf(NonRetryableException.class)
-                .hasMessageContaining("SQLState 23505");
-        assertThat(query("SELECT name FROM sales.customers")).containsExactly("Ann");
+        LoadResult result = writer.write(List.of(
+                row("id", 2L, "name", "Bob"),
+                row("id", 1L, "name", "Dup"),
+                row("id", 3L, "name", null),
+                row("id", 4L, "name", "Di")));
+
+        assertThat(result.loaded()).isEqualTo(2);
+        assertThat(result.failures()).containsOnlyKeys(1, 2);
+        assertThat(result.failures().get(1)).contains("SQLState 23505");
+        assertThat(result.failures().get(2)).contains("SQLState 23502");
+        assertThat(query("SELECT name FROM sales.customers ORDER BY id")).containsExactly("Ann", "Bob", "Di");
     }
 
     @Test
-    void dataErrors_areNotRetryable_butALockTimeoutIs() throws Exception {
-        assertThatThrownBy(() -> writer("upsert", List.of("id"), "").write(List.of(row("id", 1L, "name", null))))
-                .isInstanceOf(NonRetryableException.class).hasMessageContaining("SQLState 23502");
+    void theSameKeyTwiceInOneUpsertBatch_isWrittenRowByRow_andTheLastValueWins() throws Exception {
+        LoadResult result = writer("upsert", List.of("id"), "").write(List.of(
+                row("id", 1L, "name", "Ann"),
+                row("id", 2L, "name", "Bob"),
+                row("id", 1L, "name", "Ann (changed)")));
 
-        sql("INSERT INTO sales.customers (id, name) VALUES (1, 'Ann')");
+        assertThat(result.loaded()).isEqualTo(3);
+        assertThat(result.failures()).isEmpty();
+        assertThat(query("SELECT name FROM sales.customers ORDER BY id")).containsExactly("Ann (changed)", "Bob");
+    }
+
+    @Test
+    void badValues_areRowFailures_butALockTimeoutIsRetryable() throws Exception {
+        LoadResult result = writer("upsert", List.of("id"), "").write(List.of(
+                row("id", 1L, "name", "Ann", "updated_at", "not a time"),
+                row("id", 2L, "name", "Bob", "updated_at", "2026-01-02T03:04:05Z")));
+        assertThat(result.loaded()).isEqualTo(1);
+        assertThat(result.failures().get(0)).contains("SQLState 22007");
+
         try (Connection holder = connect(); Statement statement = holder.createStatement()) {
             holder.setAutoCommit(false);
-            statement.execute("SELECT * FROM sales.customers WHERE id = 1 FOR UPDATE");
+            statement.execute("SELECT * FROM sales.customers WHERE id = 2 FOR UPDATE");
 
             DestinationWriter impatient = writer("upsert", List.of("id"), "options=-c%20lock_timeout=200");
-            assertThatThrownBy(() -> impatient.write(List.of(row("id", 1L, "name", "Ann B"))))
+            assertThatThrownBy(() -> impatient.write(List.of(row("id", 2L, "name", "Bob B"))))
                     .isInstanceOf(RetryableException.class).hasMessageContaining("SQLState 55P03");
             holder.rollback();
         }
@@ -185,6 +207,27 @@ class PostgresConnectorsTest {
         assertThat(cy.get("attrs")).isEqualTo("{\"x\": 1}");
         assertThat(cy.get("updated_at")).isEqualTo(Instant.parse("2026-01-02T03:04:05Z"));
         assertThat(cy.get("born")).isEqualTo(java.time.LocalDate.of(1990, 5, 6));
+    }
+
+    @Test
+    void source_readsOnlyRowsPastTheWatermark_andPagesOnATimestampKey() throws Exception {
+        sql("CREATE TABLE sales.events (at TIMESTAMPTZ PRIMARY KEY, kind TEXT)",
+                "INSERT INTO sales.events VALUES ('2026-01-01T00:00:00Z', 'old'), ('2026-01-02T00:00:00Z', 'a'),"
+                        + " ('2026-01-03T00:00:00Z', 'b'), ('2026-01-04T00:00:00Z', 'c')");
+        Map<String, Object> options = Map.of("table", "sales.events", "keyColumn", "at");
+        SourceReader reader = source.open("warehouse", config(""), source.parseOptions(options),
+                new com.nns.job.system.connector.Watermark("at", com.nns.job.system.connector.WatermarkType.TIMESTAMP,
+                        "2026-01-01T00:00:00Z"));
+
+        Page first = reader.read(null, 2);
+        Page second = reader.read(first.nextCursor(), 2);
+        Page last = reader.read("2026-01-03T00:00:00Z", 2); // a cursor restored from a checkpoint is text
+
+        assertThat(first.records()).extracting(r -> r.get("kind")).containsExactly("a", "b");
+        assertThat(first.nextCursor()).isEqualTo(Instant.parse("2026-01-03T00:00:00Z"));
+        assertThat(second.records()).extracting(r -> r.get("kind")).containsExactly("c");
+        assertThat(second.nextCursor()).isNull();
+        assertThat(last.records()).extracting(r -> r.get("kind")).containsExactly("c");
     }
 
     @Test

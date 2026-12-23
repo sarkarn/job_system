@@ -206,7 +206,19 @@ notification: { on: [PARTIAL, FAILED], to: [data-owners@example.com] }
 
 ---
 
-### Phase 3: Data correctness
+### Phase 3: Data correctness (done)
+
+Notes on how Phase 3 was built:
+- `incremental: {field, type, initial}` makes a job incremental. A REST source uses `{{watermark}}` in params, headers or body; a Postgres source filters `field > watermark` itself. Comparison is strictly greater-than, so a "second run reads 0 records"; rows that arrive later with a value equal to the watermark are missed, so use a field that only grows (an update timestamp with enough precision, or a version number).
+- `hold_on_failure` (default) keeps the watermark where it was if any record failed, as the Python app does, rather than "never past the earliest failed record": that would need every loaded value kept in memory. `advance_past_failures` follows the loaded records.
+- Row-by-row fallback happens only for data errors (SQLState classes 22 and 23, and 21000: an upsert batch holding the same key twice, which happens when a source returns a record twice while it changes). A missing table or a permission error still fails the run instead of failing every row.
+- The tracker is `PipelineTracker` with `JdbcPipelineTracker` and a read-only wrapper for dry runs; the in-memory one lives in the tests. Run rows themselves are still written by the existing JPA lifecycle callbacks.
+- A dry run still gets a `JOB_INSTANCE` row (`dry_run = true`) so it shows in history; it writes nothing to the destination, the write log or checkpoints, and does not move the watermark. Only pipeline jobs support it.
+- Run options use the body planned for 4.1 (`{"overrides": {"dryRun", "watermark"}}`) on today's synchronous endpoint.
+- Resuming starts a **new** run (`resumed_from_id`, trigger `RESUME`) that carries on from the failed run's checkpoint with the same starting watermark and its totals. Only the job's latest run can be resumed, and only if it is `FAILED` or still `RUNNING` without running in this application (it is then marked `FAILED`). That check is in memory, so it assumes one node, like 4.2/4.6. Two resumes at once are not prevented until 4.2.
+- A resumed run reads again the page that was in progress, so resuming is only duplicate-free with `mode: upsert`, and that page's write-log rows may appear twice.
+- A failed run now reports the counts its task had recorded, not zeros.
+- Postgres pools set `logServerErrorDetail=false`, so row values ("Failing row contains ...") stay out of logs and the write log unless `tracking.logPayloads` is on.
 
 **Goal:** loads can be repeated safely and run incrementally, and failures can be traced down to a single record.
 
@@ -239,7 +251,7 @@ notification: { on: [PARTIAL, FAILED], to: [data-owners@example.com] }
 | 4.3 | **Read and admin API.** `GET /api/jobs` (code, type, enabled, schedule, last status), `GET /api/jobs/{code}` (definition after merging, **with secrets masked**), `GET /api/jobs/{code}/validate`, `GET /api/jobs/{code}/runs?limit=`, `GET /api/runs/{id}` (status, counters, progress), `GET /api/runs/{id}/failures`, `POST /api/runs/{id}/cancel`. | M |
 | 4.4 | **Scheduler.** Each job has a `schedule.cron` (Spring 6-field cron, UTC) and an `enabledEnvironments` list (an empty list means it never runs on a schedule). They are registered with `TaskScheduler`/`CronTrigger` at startup. A schedule slot is skipped with a warning if the job is still running. Add ShedLock when we run more than one node. | M |
 | 4.5 | **Notifications.** A `Notifier` interface with `LogNotifier` and `EmailNotifier` (`spring-boot-starter-mail`). Mail is sent when the run's status is in `notification.on`, with failed rows attached as a CSV. A failed notification is logged and never fails the run. | M |
-| 4.6 | **Clean-up jobs.** `StaleRunSweeper` marks runs that have been `RUNNING` longer than a configured time as `FAILED` and releases their lock. `RetentionCleaner` implements the two empty `deleteXOlderThanNinetyDays()` stubs (retention period set in config) and runs on a schedule rather than at the start of every job. | S |
+| 4.6 | **Clean-up jobs.** `StaleRunSweeper` marks runs that have been `RUNNING` longer than a configured time as `FAILED` and releases their lock. `RetentionCleaner` implements the two empty `deleteXOlderThanNinetyDays()` stubs (retention period set in config) and runs on a schedule rather than at the start of every job. Since V3, delete `JOB_WRITE_LOG` rows before their runs, clear `resumed_from_id` on runs that point at a deleted run, and keep each job's latest run that set a watermark. | S |
 | 4.7 | **Observability.** Expose Actuator `health` and `metrics`, and add Micrometer counters and timers for runs, records and retries per job. Put `jobCode` and `runId` in the logging MDC so every log line can be traced to a run. | M |
 | 4.8 | **Security.** Protect `/api/**` with Spring Security (an API key or OAuth2 resource server), and turn off the H2 console outside the `local` profile. | M |
 

@@ -3,6 +3,7 @@ package com.nns.job.system.connector.jdbc;
 import com.nns.job.system.connector.Page;
 import com.nns.job.system.connector.SourceConnector;
 import com.nns.job.system.connector.SourceReader;
+import com.nns.job.system.connector.Watermark;
 import com.nns.job.system.core.error.NonRetryableException;
 import com.nns.job.system.definition.ConfigMapper;
 import org.springframework.stereotype.Component;
@@ -31,6 +32,9 @@ import java.util.stream.Collectors;
  *   keyColumn: customer_id     # unique and sortable; pages continue after the last key read
  *   columns: [customer_id, name, email]   # optional; all columns if left out
  * </pre>
+ *
+ * <p>For an incremental job, {@code incremental.field} must be a column: only rows where it is
+ * greater than the watermark are read.
  */
 @Component
 public class PostgresSourceConnector implements SourceConnector<PostgresSourceConnector.Options> {
@@ -68,7 +72,16 @@ public class PostgresSourceConnector implements SourceConnector<PostgresSourceCo
     }
 
     @Override
-    public SourceReader open(String connectionName, Map<String, Object> config, Options options) {
+    public void checkIncremental(Options options, String field) {
+        Sql.identifier(field);
+        if (!options.columns().isEmpty() && !options.columns().contains(field)) {
+            throw new IllegalArgumentException("columns must include incremental.field '" + field + "'");
+        }
+    }
+
+    @Override
+    public SourceReader open(String connectionName, Map<String, Object> config, Options options,
+                             Watermark watermark) {
         PostgresConnectionConfig connection;
         try {
             connection = ConfigMapper.convert(config, PostgresConnectionConfig.class);
@@ -76,23 +89,38 @@ public class PostgresSourceConnector implements SourceConnector<PostgresSourceCo
             throw new NonRetryableException("Connection '" + connectionName + "': " + ex.getMessage(), ex);
         }
         DataSource dataSource = dataSources.get(connectionName, connection);
-        return (cursor, pageSize) -> read(connectionName, dataSource, options, cursor, pageSize);
+        if (watermark != null) {
+            checkIncremental(options, watermark.field());
+        }
+        return (cursor, pageSize) -> read(connectionName, dataSource, options, watermark, cursor, pageSize);
     }
 
-    private static Page read(String connectionName, DataSource dataSource, Options options, Object cursor, int pageSize) {
+    private static Page read(String connectionName, DataSource dataSource, Options options, Watermark watermark,
+                             Object cursor, int pageSize) {
         String columns = options.columns().isEmpty() ? "*"
                 : options.columns().stream().map(Sql::identifier).collect(Collectors.joining(", "));
         String key = Sql.identifier(options.keyColumn());
+        List<String> conditions = new ArrayList<>();
+        List<Object> parameters = new ArrayList<>();
+        if (watermark != null) {
+            // Sent as untyped text (stringtype=unspecified), so the server casts it to the column's type.
+            conditions.add(Sql.identifier(watermark.field()) + " > ?");
+            parameters.add(watermark.value());
+        }
+        if (cursor != null) {
+            conditions.add(key + " > ?");
+            parameters.add(Sql.toJdbc(cursor));
+        }
         String sql = "SELECT " + columns + " FROM " + Sql.table(options.table())
-                + (cursor == null ? "" : " WHERE " + key + " > ?")
+                + (conditions.isEmpty() ? "" : " WHERE " + String.join(" AND ", conditions))
                 + " ORDER BY " + key + " LIMIT ?";
 
         List<Map<String, Object>> records = new ArrayList<>();
         try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
             int index = 1;
-            if (cursor != null) {
-                statement.setObject(index++, cursor);
+            for (Object parameter : parameters) {
+                statement.setObject(index++, parameter);
             }
             statement.setInt(index, pageSize);
             try (ResultSet rs = statement.executeQuery()) {

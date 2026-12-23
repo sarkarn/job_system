@@ -1,0 +1,4 @@
+jobCode: e3_dirty
+source: {connectionRef: crm, table: crm.contacts_dirty, keyColumn: id}
+destination: {connectionRef: warehouse, table: dw.contacts_checked}
+performance: {pageSize: 500}

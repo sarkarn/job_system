@@ -1,0 +1,6 @@
+crm:
+  type: postgres
+  config: {jdbcUrl: "${e2e.pg.url}", username: "${e2e.pg.user}", password: {secret: pg-password}}
+warehouse:
+  type: postgres
+  config: {jdbcUrl: "${e2e.pg.url}", username: "${e2e.pg.user}", password: {secret: pg-password}}

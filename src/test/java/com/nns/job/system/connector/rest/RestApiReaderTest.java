@@ -70,7 +70,7 @@ class RestApiReaderTest {
         if (auth != null) {
             config.put("auth", auth);
         }
-        return connector.open("test_api", config, connector.parseOptions(options));
+        return connector.open("test_api", config, connector.parseOptions(options), null);
     }
 
     private static String query(HttpExchange exchange) {
@@ -208,6 +208,36 @@ class RestApiReaderTest {
     }
 
     @Test
+    void watermark_isFilledIntoParamsHeadersAndBody() throws Exception {
+        List<String> bodies = new ArrayList<>();
+        route("/changes", exchange -> {
+            try {
+                bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            } catch (IOException ex) {
+                throw new java.io.UncheckedIOException(ex);
+            }
+            return Response.json("[]");
+        });
+        Map<String, Object> options = Map.of("path", "/changes", "method", "POST",
+                "params", Map.of("since", "{{watermark}}"),
+                "headers", Map.of("X-Since", "{{watermark}}"),
+                "body", Map.of("filter", Map.of("updatedAfter", "{{watermark}}"), "tags", List.of("a", "{{watermark}}")));
+        Map<String, Object> config = Map.of("baseUrl", baseUrl);
+
+        try (SourceReader reader = connector.open("test_api", config, connector.parseOptions(options),
+                new com.nns.job.system.connector.Watermark("updated_at", com.nns.job.system.connector.WatermarkType.TIMESTAMP,
+                        "2026-01-02T03:04:05+01:00"))) {
+            reader.read(null, 10);
+        }
+
+        assertThat(query(requests.getFirst())).isEqualTo("since=2026-01-02T03%3A04%3A05%2B01%3A00");
+        assertThat(requests.getFirst().getRequestHeaders().getFirst("X-Since")).isEqualTo("2026-01-02T03:04:05+01:00");
+        assertThat(bodies.getFirst())
+                .contains("\"filter\":{\"updatedAfter\":\"2026-01-02T03:04:05+01:00\"}")
+                .contains("\"tags\":[\"a\",\"2026-01-02T03:04:05+01:00\"]");
+    }
+
+    @Test
     void invalidOptions_failWhenParsed() {
         assertThatThrownBy(() -> connector.parseOptions(Map.of("path", "/x", "pagination", Map.of("type", "next_link"))))
                 .hasMessageContaining("nextLinkPath is required");
@@ -215,5 +245,7 @@ class RestApiReaderTest {
                 .hasMessageContaining("verb");
         assertThatThrownBy(() -> connector.parseOptions(Map.of("path", "/x", "body", Map.of())))
                 .hasMessageContaining("only allowed with method POST");
+        assertThatThrownBy(() -> connector.parseOptions(Map.of("path", "/x/{{watermark}}")))
+                .hasMessageContaining("path cannot contain {{watermark}}");
     }
 }

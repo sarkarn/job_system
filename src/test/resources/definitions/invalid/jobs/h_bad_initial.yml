@@ -1,0 +1,4 @@
+jobCode: bad_initial
+source: {connectionRef: orders_api, path: /orders, params: {since: "{{watermark}}"}}
+destination: {connectionRef: warehouse_pg, table: orders, keyColumns: [id]}
+incremental: {field: updated_at, initial: "last tuesday"}

@@ -40,10 +40,11 @@ public class PipelineJobCatalog implements JobCatalog {
                               Map<String, GenericHandler> handlers,
                               SecretResolver secrets,
                               RateLimiterRegistry rateLimiters,
-                              Sleeper sleeper) {
+                              Sleeper sleeper,
+                              PipelineTracker tracker) {
         List<ResolvedJob> jobs = new DefinitionLoader(resources, properties.definitions().location(),
                 properties.environment(), environment, connectors).load();
-        PipelineServices services = new PipelineServices(secrets, rateLimiters, sleeper);
+        PipelineServices services = new PipelineServices(secrets, rateLimiters, sleeper, tracker);
 
         List<String> problems = new ArrayList<>();
         List<JobFactory> built = new ArrayList<>();

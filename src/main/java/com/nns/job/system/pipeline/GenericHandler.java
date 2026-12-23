@@ -35,7 +35,10 @@ public class GenericHandler {
         return context.transformer().apply(record);
     }
 
-    /** Writes one batch of rows. Retried on retryable errors, so it must be safe to repeat. */
+    /**
+     * Writes one batch of rows. Retried on retryable errors, so it must be safe to repeat. Not
+     * called in a dry run, where {@code context.writer()} is {@code null}.
+     */
     public LoadResult load(PipelineContext context, List<Map<String, Object>> rows) throws Exception {
         return context.writer().write(rows);
     }

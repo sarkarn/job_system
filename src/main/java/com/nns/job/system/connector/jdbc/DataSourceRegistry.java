@@ -50,6 +50,9 @@ public class DataSourceRegistry implements DisposableBean {
         // Send strings untyped so the server casts them to the column's type: JSON text into jsonb,
         // ISO strings into timestamptz or uuid. Otherwise they arrive as varchar and are refused.
         hikari.addDataSourceProperty("stringtype", "unspecified");
+        // Keep row values out of error messages ("Detail: Failing row contains (...)"): the messages go to
+        // logs and to JOB_WRITE_LOG, which only hold record data when a job opts in (tracking.logPayloads).
+        hikari.addDataSourceProperty("logServerErrorDetail", "false");
         HikariDataSource dataSource = new HikariDataSource(hikari);
         pools.put(connectionName, new Entry(config, dataSource));
         return dataSource;

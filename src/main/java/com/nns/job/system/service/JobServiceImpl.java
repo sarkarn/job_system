@@ -30,6 +30,11 @@ public class JobServiceImpl implements JobService {
     }
 
     @Override
+    public JobEntity getById(Long jobId) {
+        return jobRepository.findById(jobId).orElseThrow(() -> new IllegalStateException("No job with id " + jobId));
+    }
+
+    @Override
     @Transactional
     public JobEntity registerIfMissing(String jobCode, String jobName, String jobType) {
         return jobRepository.findByCode(jobCode).orElseGet(() -> {

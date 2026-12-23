@@ -58,6 +58,18 @@ public class JobInstance {
     @Column(name = "ERROR_CLASS")
     private String errorClass;
 
+    /** A dry run reads and transforms but writes nothing to the destination. */
+    @Column(name = "DRY_RUN", nullable = false)
+    private boolean dryRun;
+
+    /** Where the next incremental run starts; set only on SUCCEEDED or PARTIAL runs that are not dry runs. */
+    @Column(name = "NEW_WATERMARK", length = 100)
+    private String newWatermark;
+
+    /** The run this one resumed, if it was started by POST /api/runs/{id}/resume. */
+    @Column(name = "RESUMED_FROM_ID")
+    private Long resumedFromId;
+
     @Column(name = "start_time")
     private Instant startTime;
 

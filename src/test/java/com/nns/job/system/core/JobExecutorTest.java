@@ -183,7 +183,7 @@ class JobExecutorTest {
                 () -> {
                     throw new AssertionError("fatal");
                 },
-                List::of), RunTrigger.MANUAL, dependencies(THREE_ATTEMPTS_NO_DELAY));
+                List::of), RunTrigger.MANUAL, RunOptions.NONE, dependencies(THREE_ATTEMPTS_NO_DELAY));
 
         assertThatThrownBy(executor::execute).isInstanceOf(AssertionError.class);
         assertThat(jobInstances.last.getStatus()).isEqualTo(RunStatus.FAILED);
@@ -341,6 +341,49 @@ class JobExecutorTest {
     }
 
     @Test
+    void aTasksWatermark_isStoredOnTheRun_unlessTheRunFails() {
+        JobInstance succeeded = run(factory(null, () -> List.of(returning(new JobTaskResult(5, 5, 0, 1, "2026-01-02T00:00:00Z")))));
+        assertThat(succeeded.getNewWatermark()).isEqualTo("2026-01-02T00:00:00Z");
+
+        JobInstance failed = run(factory(null, () -> List.of(
+                returning(new JobTaskResult(5, 5, 0, 1, "2026-01-02T00:00:00Z")),
+                throwing(new AtomicInteger(), () -> new NonRetryableException("down")))));
+        assertThat(failed.getNewWatermark()).isNull();
+    }
+
+    @Test
+    void aFailedTask_contributesTheCountsItRecordedBeforeFailing() {
+        Task halfDone = new Task(null) {
+            @Override
+            public JobTaskResult execute() {
+                getJobTaskInstance().setRecordsRead(300);
+                getJobTaskInstance().setRecordsLoaded(290);
+                getJobTaskInstance().setRecordsFailed(10);
+                getJobTaskInstance().setPages(3);
+                throw new NonRetryableException("source went away");
+            }
+        };
+
+        JobInstance result = run(factory(null, () -> List.of(halfDone)));
+
+        assertThat(result.getStatus()).isEqualTo(RunStatus.FAILED);
+        assertThat(result.getRecordsRead()).isEqualTo(300);
+        assertThat(result.getRecordsLoaded()).isEqualTo(290);
+        assertThat(result.getRecordsFailed()).isEqualTo(10);
+        assertThat(result.getPages()).isEqualTo(3);
+        assertThat(taskInstances.all()).singleElement().satisfies(task -> assertThat(task.getRecordsLoaded()).isEqualTo(290));
+    }
+
+    @Test
+    void aJobWithoutRunOptions_refusesThem() {
+        JobFactory plain = factory(null, List::of);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> plain.checkOptions(new RunOptions(true, null, null)))
+                .isInstanceOf(com.nns.job.system.core.error.InvalidRunRequestException.class)
+                .hasMessage("Job 'UnitJob' does not support dry runs");
+        plain.checkOptions(RunOptions.NONE);
+    }
+
+    @Test
     void triggerAndEnvironment_areRecorded() {
         JobInstance result = run(factory(null, List::of));
 
@@ -355,12 +398,12 @@ class JobExecutorTest {
     }
 
     private JobInstance runWithDefaultPolicy(JobFactory factory, RetryPolicy defaultPolicy) {
-        return new JobExecutor(job, factory, RunTrigger.MANUAL, dependencies(defaultPolicy)).execute();
+        return new JobExecutor(job, factory, RunTrigger.MANUAL, RunOptions.NONE, dependencies(defaultPolicy)).execute();
     }
 
     private JobExecutor.Dependencies dependencies(RetryPolicy defaultPolicy) {
         return new JobExecutor.Dependencies(taskExecutor, defaultPolicy, recordingSleeper, "unit-test",
-                jobInstances, taskInstances);
+                jobInstances, taskInstances, java.util.concurrent.ConcurrentHashMap.newKeySet());
     }
 
     private static RetryPolicy policy(int maxAttempts, boolean retryUnclassified, Duration... backoff) {
@@ -461,6 +504,21 @@ class JobExecutorTest {
         @Override
         public void deleteJobInstanceOlderThanNinetyDays() {
         }
+
+        @Override
+        public java.util.Optional<JobInstance> findById(Long id) {
+            return java.util.Optional.empty();
+        }
+
+        @Override
+        public java.util.Optional<JobInstance> findLatestRun(Long jobId) {
+            return java.util.Optional.empty();
+        }
+
+        @Override
+        public java.util.Optional<String> lastWatermark(Long jobId) {
+            return java.util.Optional.empty();
+        }
     }
 
     private static final class FakeJobTaskInstanceService implements JobTaskInstanceService {
@@ -481,6 +539,11 @@ class JobExecutorTest {
 
         @Override
         public void deleteTaskInstanceOlderThanNinetyDays() {
+        }
+
+        @Override
+        public List<JobTaskInstance> findByJobInstanceId(Long jobInstanceId) {
+            return all().stream().filter(t -> jobInstanceId.equals(t.getJobInstanceId())).toList();
         }
 
         List<JobTaskInstance> all() {

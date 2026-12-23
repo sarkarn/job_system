@@ -12,7 +12,12 @@ public record SourceBinding<O>(SourceConnector<O> connector, ConnectionDefinitio
         return new SourceBinding<>(connector, connection, connector.parseOptions(rawOptions));
     }
 
-    public SourceReader open(Map<String, Object> resolvedConfig) throws Exception {
-        return connector.open(connection.name(), resolvedConfig, options);
+    public SourceReader open(Map<String, Object> resolvedConfig, Watermark watermark) throws Exception {
+        return connector.open(connection.name(), resolvedConfig, options, watermark);
+    }
+
+    /** See {@link SourceConnector#checkIncremental}. */
+    public void checkIncremental(String field) {
+        connector.checkIncremental(options, field);
     }
 }

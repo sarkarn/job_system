@@ -22,6 +22,12 @@ public class JobTaskExecutor extends AbstractJobTaskExecutor implements Callable
         task.setJobTaskInstance(jobTaskInstance);
     }
 
+    /** What the task had recorded on its task instance; read after it has finished. */
+    JobTaskResult recorded() {
+        return new JobTaskResult(jobTaskInstance.getRecordsRead(), jobTaskInstance.getRecordsLoaded(),
+                jobTaskInstance.getRecordsFailed(), jobTaskInstance.getPages());
+    }
+
     @Override
     public JobTaskResult call() throws Exception {
         return executeWith(new JobTaskInstanceLifeCycleCallback(jobTaskInstance, jobTaskInstanceService));

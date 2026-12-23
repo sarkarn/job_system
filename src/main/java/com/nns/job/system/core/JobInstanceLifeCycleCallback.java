@@ -41,6 +41,7 @@ class JobInstanceLifeCycleCallback {
         jobInstance.setPages(outcome.pages());
         jobInstance.setFailureReason(ErrorMessages.truncate(outcome.failureReason()));
         jobInstance.setErrorClass(outcome.errorClass());
+        jobInstance.setNewWatermark(jobInstance.isDryRun() ? null : outcome.watermark());
         jobInstanceService.updateJobInstance(jobInstance);
 
         if (outcome.status() == RunStatus.FAILED) {

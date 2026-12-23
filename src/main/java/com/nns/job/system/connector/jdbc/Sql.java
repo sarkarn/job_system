@@ -59,9 +59,8 @@ final class Sql {
      * are retryable; anything about the data or the SQL is not.
      */
     static RuntimeException classify(String what, SQLException ex) {
-        SQLException detail = ex.getNextException() != null ? ex.getNextException() : ex;
-        String state = detail.getSQLState() != null ? detail.getSQLState() : String.valueOf(ex.getSQLState());
-        String message = what + ": " + detail.getMessage() + " (SQLState " + state + ")";
+        String state = state(ex);
+        String message = what + ": " + describe(ex);
         boolean retryable = ex instanceof SQLTransientException
                 || ex instanceof SQLRecoverableException
                 || state.startsWith("08")       // connection exception
@@ -70,5 +69,30 @@ final class Sql {
                 || state.startsWith("57P")      // admin shutdown, cannot connect now
                 || state.equals("55P03");       // lock not available
         return retryable ? new RetryableException(message, ex) : new NonRetryableException(message, ex);
+    }
+
+    /** The error's message and SQLState. A batch error's message is taken from the statement that failed. */
+    static String describe(SQLException ex) {
+        return detail(ex).getMessage() + " (SQLState " + state(ex) + ")";
+    }
+
+    /**
+     * Whether the error is about the rows' own data, so that writing them one by one may succeed
+     * for some: SQLState class 22 (data exception), class 23 (integrity constraint violation), or
+     * 21000 (cardinality violation: an upsert batch holding the same key twice, which a source
+     * can return when records change while it is being paged).
+     */
+    static boolean isDataError(SQLException ex) {
+        String state = state(ex);
+        return state.startsWith("22") || state.startsWith("23") || state.equals("21000");
+    }
+
+    private static SQLException detail(SQLException ex) {
+        return ex.getNextException() != null ? ex.getNextException() : ex;
+    }
+
+    private static String state(SQLException ex) {
+        String state = detail(ex).getSQLState() != null ? detail(ex).getSQLState() : ex.getSQLState();
+        return String.valueOf(state);
     }
 }

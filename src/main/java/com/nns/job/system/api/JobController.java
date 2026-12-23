@@ -2,11 +2,8 @@ package com.nns.job.system.api;
 
 import com.nns.job.system.core.JobRunner;
 import com.nns.job.system.core.RunTrigger;
-import com.nns.job.system.core.error.JobInactiveException;
-import com.nns.job.system.core.error.JobNotFoundException;
 import com.nns.job.system.db.entity.JobInstance;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.ProblemDetail;
+import com.nns.job.system.service.JobService;
 import org.springframework.web.bind.annotation.*;
 
 /**
@@ -14,28 +11,27 @@ import org.springframework.web.bind.annotation.*;
  * finished. Phase 4 changes this to 202 Accepted plus a status URL.
  */
 @RestController
-@RequestMapping("/api/jobs")
 public class JobController {
 
     private final JobRunner jobRunner;
+    private final JobService jobService;
 
-    public JobController(JobRunner jobRunner) {
+    public JobController(JobRunner jobRunner, JobService jobService) {
         this.jobRunner = jobRunner;
+        this.jobService = jobService;
     }
 
-    @PostMapping("/{jobCode}/runs")
-    public RunSummary run(@PathVariable String jobCode) {
-        JobInstance instance = jobRunner.run(jobCode, RunTrigger.API);
+    /** Runs the job. The optional body can ask for a dry run or a watermark; see {@link RunRequest}. */
+    @PostMapping("/api/jobs/{jobCode}/runs")
+    public RunSummary run(@PathVariable String jobCode, @RequestBody(required = false) RunRequest request) {
+        JobInstance instance = jobRunner.run(jobCode, RunTrigger.API, RunRequest.options(request));
         return RunSummary.of(jobCode, instance);
     }
 
-    @ExceptionHandler(JobNotFoundException.class)
-    ProblemDetail notFound(JobNotFoundException ex) {
-        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
-    }
-
-    @ExceptionHandler(JobInactiveException.class)
-    ProblemDetail inactive(JobInactiveException ex) {
-        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+    /** Starts a new run that carries on from where this failed run stopped, and returns it. */
+    @PostMapping("/api/runs/{runId}/resume")
+    public RunSummary resume(@PathVariable Long runId) {
+        JobInstance instance = jobRunner.resume(runId);
+        return RunSummary.of(jobService.getById(instance.getJobId()).getCode(), instance);
     }
 }

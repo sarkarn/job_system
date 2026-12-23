@@ -12,6 +12,7 @@ import org.springframework.core.task.AsyncTaskExecutor;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 
@@ -29,18 +30,21 @@ public class JobExecutor {
                         Sleeper sleeper,
                         String environment,
                         JobInstanceService jobInstanceService,
-                        JobTaskInstanceService jobTaskInstanceService) {
+                        JobTaskInstanceService jobTaskInstanceService,
+                        Set<Long> activeRuns) {
     }
 
     private final JobEntity job;
     private final JobFactory jobFactory;
     private final RunTrigger trigger;
+    private final RunOptions options;
     private final Dependencies deps;
 
-    JobExecutor(JobEntity job, JobFactory jobFactory, RunTrigger trigger, Dependencies deps) {
+    JobExecutor(JobEntity job, JobFactory jobFactory, RunTrigger trigger, RunOptions options, Dependencies deps) {
         this.job = job;
         this.jobFactory = jobFactory;
         this.trigger = trigger;
+        this.options = options;
         this.deps = deps;
     }
 
@@ -50,9 +54,20 @@ public class JobExecutor {
         jobInstance.setJobId(job.getId());
         jobInstance.setTriggerSource(trigger);
         jobInstance.setEnvironment(deps.environment());
+        jobInstance.setDryRun(options.dryRun());
+        jobInstance.setResumedFromId(options.resumeFrom() == null ? null : options.resumeFrom().runId());
         JobInstanceLifeCycleCallback lifeCycle = new JobInstanceLifeCycleCallback(jobInstance, deps.jobInstanceService());
         lifeCycle.onStart();
+        deps.activeRuns().add(jobInstance.getId());
+        try {
+            run(jobInstance, lifeCycle);
+        } finally {
+            deps.activeRuns().remove(jobInstance.getId());
+        }
+        return jobInstance;
+    }
 
+    private void run(JobInstance jobInstance, JobInstanceLifeCycleCallback lifeCycle) {
         JobOutcome outcome = new JobOutcome();
         try {
             runTasks(jobInstance.getId(), outcome);
@@ -67,7 +82,6 @@ public class JobExecutor {
             throw err;
         }
         lifeCycle.onFinish(outcome);
-        return jobInstance;
     }
 
     private void runTasks(Long jobInstanceId, JobOutcome outcome) throws Exception {
@@ -78,19 +92,21 @@ public class JobExecutor {
 
         RetryPolicy jobPolicy = jobFactory.retryPolicy();
         RetryPolicy retryPolicy = jobPolicy != null ? jobPolicy : deps.defaultRetryPolicy();
-        List<Task> tasks = jobFactory.createTasks();
+        List<Task> tasks = jobFactory.createTasks(new RunContext(jobInstanceId, job.getCode(), options));
+        List<JobTaskExecutor> runners = new ArrayList<>(tasks.size());
         List<Future<JobTaskResult>> futures = new ArrayList<>(tasks.size());
         try {
             for (Task task : tasks) {
                 JobTaskExecutor taskRunner = new JobTaskExecutor(task, job.getId(), jobInstanceId, retryPolicy,
                         deps.sleeper(), deps.jobTaskInstanceService());
+                runners.add(taskRunner);
                 futures.add(deps.taskExecutor().submit(taskRunner));
             }
-            for (Future<JobTaskResult> future : futures) {
+            for (int i = 0; i < futures.size(); i++) {
                 try {
-                    outcome.taskSucceeded(future.get());
+                    outcome.taskSucceeded(futures.get(i).get());
                 } catch (ExecutionException ex) {
-                    outcome.taskFailed(ex.getCause());
+                    outcome.taskFailed(ex.getCause(), runners.get(i).recorded());
                 }
             }
         } finally {

@@ -93,7 +93,17 @@ class DefinitionLoaderTest {
                         p -> assertThat(p).startsWith("jobs/e_missing_placeholder.yml (job 'missing_placeholder'): source.path")
                                 .contains("orders.path"),
                         p -> assertThat(p).startsWith("jobs/f_bad_table.yml (job 'bad_table'): destination: ")
-                                .contains("not a valid SQL name")));
+                                .contains("not a valid SQL name"),
+                        p -> assertThat(p).startsWith("jobs/g_watermark_without_incremental.yml (job 'watermark_without_incremental'): ")
+                                .contains("{{watermark}} is used but the job has no incremental section"),
+                        p -> assertThat(p).startsWith("jobs/h_bad_initial.yml (job 'bad_initial'): ")
+                                .contains("incremental.initial 'last tuesday' is not a valid timestamp"),
+                        p -> assertThat(p).startsWith("jobs/i_bad_strategy.yml (job 'bad_strategy'): ")
+                                .contains("errorHandling.strategy must be continue_on_error or fail_fast"),
+                        p -> assertThat(p).startsWith("jobs/j_incremental_column.yml (job 'incremental_not_a_column'): ")
+                                .contains("incremental.field: columns must include incremental.field 'updated_at'"),
+                        p -> assertThat(p).startsWith("jobs/k_rest_incremental_without_watermark.yml (job 'rest_incremental_without_watermark'): ")
+                                .contains("incremental.field: the job is incremental, so put {{watermark}} in source params")));
     }
 
     @Test

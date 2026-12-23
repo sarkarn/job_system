@@ -5,13 +5,16 @@ import com.nns.job.system.connector.DestinationWriter;
 import com.nns.job.system.connector.LoadResult;
 import com.nns.job.system.core.error.NonRetryableException;
 import com.nns.job.system.definition.ConfigMapper;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -29,8 +32,12 @@ import java.util.stream.Collectors;
  *   keyColumns: [customer_id] # upsert: the conflict key (a primary key or unique index)
  * </pre>
  *
- * Each batch is one transaction. Upserts make a repeated batch harmless.
+ * Each batch is one transaction. Upserts make a repeated batch harmless. If a batch fails because
+ * of the data in some of its rows (SQLState class 22 or 23, or a key repeated within the batch),
+ * it is written again row by row, each row in its own savepoint: the good rows are committed and
+ * the bad ones reported as failures. A repeated key is then simply written twice; the last wins.
  */
+@Slf4j
 @Component
 public class PostgresDestinationConnector implements DestinationConnector<PostgresDestinationConnector.Options> {
 
@@ -104,14 +111,23 @@ public class PostgresDestinationConnector implements DestinationConnector<Postgr
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
             try (PreparedStatement statement = connection.prepareStatement(sql)) {
-                for (Map<String, Object> row : rows) {
-                    for (int i = 0; i < columns.size(); i++) {
-                        statement.setObject(i + 1, Sql.toJdbc(row.get(columns.get(i))));
+                try {
+                    for (Map<String, Object> row : rows) {
+                        bind(statement, columns, row);
+                        statement.addBatch();
                     }
-                    statement.addBatch();
+                    statement.executeBatch();
+                    connection.commit();
+                    return new LoadResult(rows.size());
+                } catch (SQLException ex) {
+                    connection.rollback();
+                    if (!Sql.isDataError(ex)) {
+                        throw ex;
+                    }
+                    log.info("{}: batch refused ({}); writing its rows one by one", what, Sql.describe(ex));
                 }
-                statement.executeBatch();
-                connection.commit();
+                statement.clearBatch();
+                return writeRowByRow(connection, statement, columns, rows);
             } catch (SQLException | RuntimeException ex) {
                 connection.rollback();
                 throw ex;
@@ -119,7 +135,34 @@ public class PostgresDestinationConnector implements DestinationConnector<Postgr
         } catch (SQLException ex) {
             throw Sql.classify(what, ex);
         }
-        return new LoadResult(rows.size());
+    }
+
+    private static LoadResult writeRowByRow(Connection connection, PreparedStatement statement, List<String> columns,
+                                            List<Map<String, Object>> rows) throws SQLException {
+        Map<Integer, String> failures = new LinkedHashMap<>();
+        for (int index = 0; index < rows.size(); index++) {
+            Savepoint savepoint = connection.setSavepoint();
+            try {
+                bind(statement, columns, rows.get(index));
+                statement.executeUpdate();
+                connection.releaseSavepoint(savepoint);
+            } catch (SQLException ex) {
+                if (!Sql.isDataError(ex)) {
+                    throw ex;
+                }
+                connection.rollback(savepoint);
+                failures.put(index, Sql.describe(ex));
+            }
+        }
+        connection.commit();
+        return new LoadResult(rows.size() - failures.size(), failures);
+    }
+
+    private static void bind(PreparedStatement statement, List<String> columns, Map<String, Object> row)
+            throws SQLException {
+        for (int i = 0; i < columns.size(); i++) {
+            statement.setObject(i + 1, Sql.toJdbc(row.get(columns.get(i))));
+        }
     }
 
     static String statement(Options options, List<String> columns) {

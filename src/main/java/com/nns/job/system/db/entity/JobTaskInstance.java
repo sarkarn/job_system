@@ -55,6 +55,10 @@ public class JobTaskInstance {
     @Column(name = "ERROR_CLASS")
     private String errorClass;
 
+    /** Progress saved by the task (JSON, the task's own format), so a failed run can be resumed. */
+    @Column(name = "CHECKPOINT", length = 4000)
+    private String checkpoint;
+
     @Column(name = "start_time")
     private Instant startTime;
 

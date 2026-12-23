@@ -1,5 +1,6 @@
 package com.nns.job.system.core;
 
+import com.nns.job.system.core.error.InvalidRunRequestException;
 import com.nns.job.system.core.retry.RetryPolicy;
 
 import java.util.List;
@@ -43,4 +44,29 @@ public interface JobFactory {
 
     /** Creates new task objects for one run. Called once per run; tasks are not reused. */
     List<Task> createTasks();
+
+    /**
+     * Creates the tasks for one run, given its options. Override this instead of
+     * {@link #createTasks()} if the job supports any {@link RunOptions}.
+     */
+    default List<Task> createTasks(RunContext run) {
+        return createTasks();
+    }
+
+    /**
+     * Checks the run options before a run is started. By default a job supports none of them.
+     *
+     * @throws InvalidRunRequestException if the job cannot run with these options
+     */
+    default void checkOptions(RunOptions options) {
+        if (options.dryRun()) {
+            throw new InvalidRunRequestException("Job '" + jobCode() + "' does not support dry runs");
+        }
+        if (options.watermark() != null) {
+            throw new InvalidRunRequestException("Job '" + jobCode() + "' is not incremental; it takes no watermark");
+        }
+        if (options.resumeFrom() != null) {
+            throw new InvalidRunRequestException("Job '" + jobCode() + "' cannot resume a run");
+        }
+    }
 }

@@ -1,6 +1,10 @@
 package com.nns.job.system.pipeline;
 
 import com.nns.job.system.core.JobFactory;
+import com.nns.job.system.core.RunContext;
+import com.nns.job.system.core.RunOptions;
+import com.nns.job.system.core.error.InvalidRunRequestException;
+import com.nns.job.system.definition.Incremental;
 import com.nns.job.system.core.Task;
 import com.nns.job.system.core.retry.RetryPolicy;
 import com.nns.job.system.definition.ResolvedJob;
@@ -53,6 +57,30 @@ final class PipelineJobFactory implements JobFactory {
 
     @Override
     public List<Task> createTasks() {
-        return List.of(new PipelineTask(job, transformer, handler, services));
+        return createTasks(new RunContext(null, jobCode(), RunOptions.NONE));
+    }
+
+    @Override
+    public List<Task> createTasks(RunContext run) {
+        return List.of(new PipelineTask(job, transformer, handler, services, run));
+    }
+
+    /** Pipeline jobs support dry runs, resuming, and (if incremental) a watermark override. */
+    @Override
+    public void checkOptions(RunOptions options) {
+        Incremental incremental = job.definition().incremental();
+        if (options.watermark() != null) {
+            if (incremental == null) {
+                throw new InvalidRunRequestException("Job '" + jobCode() + "' is not incremental; it takes no watermark");
+            }
+            try {
+                incremental.watermarkType().parse(options.watermark(), "watermark");
+            } catch (IllegalArgumentException ex) {
+                throw new InvalidRunRequestException(ex.getMessage());
+            }
+        }
+        if (options.resumeFrom() != null && (options.dryRun() || options.watermark() != null)) {
+            throw new InvalidRunRequestException("A resumed run takes no other options");
+        }
     }
 }

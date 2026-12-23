@@ -6,7 +6,9 @@ import com.nns.job.system.util.ErrorMessages;
  * Adds up the results of a job's tasks into the job's status and counters.
  * FAILED if any task failed (or the job itself failed before its tasks finished);
  * otherwise PARTIAL if any task reported failed records; otherwise SUCCEEDED.
- * Counters only include tasks that finished; a failed task's partial work is not known.
+ * A failed task's counters are whatever it had recorded on its task instance when it failed.
+ * The watermark is the one a task reported (pipeline jobs have one task); it is dropped if the
+ * job fails.
  */
 final class JobOutcome {
 
@@ -19,18 +21,21 @@ final class JobOutcome {
     private String firstTaskFailure;
     private String errorClass;
     private String jobFailure;
+    private String watermark;
 
     void taskSucceeded(JobTaskResult result) {
         tasks++;
-        recordsRead += result.getRecordsRead();
-        recordsLoaded += result.getRecordsLoaded();
-        recordsFailed += result.getRecordsFailed();
-        pages += result.getPages();
+        add(result);
+        if (result.getWatermark() != null) {
+            watermark = result.getWatermark();
+        }
     }
 
-    void taskFailed(Throwable error) {
+    /** @param partial what the task had done before it failed, as recorded on its task instance */
+    void taskFailed(Throwable error, JobTaskResult partial) {
         tasks++;
         failedTasks++;
+        add(partial);
         if (firstTaskFailure == null) {
             firstTaskFailure = ErrorMessages.describe(error);
             errorClass = error.getClass().getName();
@@ -45,6 +50,18 @@ final class JobOutcome {
                 errorClass = error.getClass().getName();
             }
         }
+    }
+
+    private void add(JobTaskResult result) {
+        recordsRead += result.getRecordsRead();
+        recordsLoaded += result.getRecordsLoaded();
+        recordsFailed += result.getRecordsFailed();
+        pages += result.getPages();
+    }
+
+    /** Where the next incremental run starts, or {@code null}; never set for a FAILED job. */
+    String watermark() {
+        return status() == RunStatus.FAILED ? null : watermark;
     }
 
     RunStatus status() {

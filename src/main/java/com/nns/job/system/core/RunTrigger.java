@@ -7,5 +7,7 @@ public enum RunTrigger {
     /** The scheduler (Phase 4). */
     SCHEDULE,
     /** Code calling JobRunner directly, e.g. a test or a command-line runner. */
-    MANUAL
+    MANUAL,
+    /** POST /api/runs/{id}/resume: carries on from a failed run. */
+    RESUME
 }
