@@ -1,6 +1,9 @@
 package com.nns.job.system.pipeline;
 
 import com.nns.job.system.core.JobFactory;
+import com.nns.job.system.core.JobSchedule;
+import com.nns.job.system.core.NotificationSettings;
+import com.nns.job.system.definition.DefinitionMasker;
 import com.nns.job.system.core.RunContext;
 import com.nns.job.system.core.RunOptions;
 import com.nns.job.system.core.error.InvalidRunRequestException;
@@ -10,6 +13,7 @@ import com.nns.job.system.core.retry.RetryPolicy;
 import com.nns.job.system.definition.ResolvedJob;
 
 import java.util.List;
+import java.util.Map;
 
 /** Makes a job defined in YAML runnable like any other job: one PipelineTask per run. */
 final class PipelineJobFactory implements JobFactory {
@@ -44,6 +48,22 @@ final class PipelineJobFactory implements JobFactory {
     @Override
     public boolean enabled() {
         return job.definition().enabled();
+    }
+
+    @Override
+    public JobSchedule schedule() {
+        return job.definition().schedule();
+    }
+
+    @Override
+    public NotificationSettings notification() {
+        return job.definition().notification();
+    }
+
+    /** The job's definition with secret values masked; secret references are kept. */
+    @Override
+    public Map<String, Object> describe() {
+        return DefinitionMasker.mask(job.definition());
     }
 
     /**

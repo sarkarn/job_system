@@ -29,6 +29,24 @@ public interface JobFactory {
         return true;
     }
 
+    /**
+     * The job's settings for display (GET /api/jobs/{code}), with every secret value masked;
+     * {@code null} (the default) for a job written in code.
+     */
+    default java.util.Map<String, Object> describe() {
+        return null;
+    }
+
+    /** When the job runs by itself; {@code null} (the default) for no schedule. */
+    default JobSchedule schedule() {
+        return null;
+    }
+
+    /** Who to tell about the job's runs; {@code null} (the default) for nobody. */
+    default NotificationSettings notification() {
+        return null;
+    }
+
     /** Runs once per job instance before any task starts; may be {@code null}. */
     default JobInstancePreExecuteCallback preExecuteCallback() {
         return null;

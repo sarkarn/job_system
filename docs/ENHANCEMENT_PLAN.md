@@ -240,7 +240,18 @@ Notes on how Phase 3 was built:
 
 ---
 
-### Phase 4: Operations
+### Phase 4: Operations (done)
+
+Notes on how Phase 4 was built:
+- A run is recorded and its job claimed on the caller's thread, then it runs on a bounded run pool (`job-system.runs.*`); past the queue a start is refused with 503 and the run is recorded `FAILED`. `JobRunner.run(...)` still waits for the run, for code and tests.
+- The claim (`JOB.running_instance_id`) is set in the transaction that inserts the run and cleared in the one that saves its end, so a claim never outlives its run except after a crash; the sweeper then clears it. The run is registered in memory before it commits, so a committed `RUNNING` run that this application does not know about is abandoned. That holds on one node only (see Phase 5).
+- Cancel is new status `CANCELLED`: `POST /api/runs/{id}/cancel`, a run over `job-system.runs.max-duration`, or shutdown. It interrupts the run's threads and waits up to 30 s for tasks to record their end. A cancelled run keeps its checkpoint and can be resumed; it never moves the watermark.
+- Security uses API keys (`X-API-Key`, `JOB_API_KEYS`), not OAuth2. Without keys the API is open in `local` only; elsewhere startup fails. There was no H2 console to turn off: H2 is a test dependency only.
+- `GET /api/jobs/{code}` masks headers, `auth` fields other than type/tokenUrl/scope/clientId/username, keys that look like credentials, and URL passwords. Secret values were never in the definitions; references are shown as written.
+- `validate` re-reads the definitions from disk as a restart would; it does not reload them (Phase 5).
+- The notification CSV has no payloads, only record keys and errors, because email leaves the system. Dry runs never notify.
+- Review fixes: task and run ends are saved with the interrupt flag cleared, so a late cancel cannot break the save; the run pools `@DependsOn` the database beans so they stop first on shutdown; SMTP timeouts are set because emails are sent on the run's thread; credential-like query parameters in URLs are masked; `RunSummary` keeps its Phase 3 fields (only `cancelRequested` and `tasks` are left out when empty).
+- Abandoned runs are closed with a conditional update (`WHERE status = 'RUNNING'`), so a run that finishes during a sweep keeps its real status.
 
 **Goal:** the app can be run and monitored without reading logs or querying the database.
 
@@ -293,7 +304,7 @@ Every pipeline test uses `InMemoryTracker` unless it is testing the tracker itse
 ## 5. Summary of schema changes
 
 ```
-JOB                  + running_instance_id, + definition_hash          (V2/V4)
+JOB                  + running_instance_id                             (V4)
 JOB_INSTANCE         + trigger, environment, records_read, records_loaded, records_failed,
                        pages, dry_run, error_class, prev_watermark, new_watermark   (V2/V3)
 JOB_TASK_INSTANCE    + attempts, cursor, page_no, records_*                          (V2/V3)

@@ -19,12 +19,18 @@ class JobInstanceLifeCycleCallback {
         this.jobInstanceService = jobInstanceService;
     }
 
-    JobInstance onStart() {
+    /**
+     * Saves the run and claims its job.
+     *
+     * @param onCreated called with the run's id before it is committed
+     * @throws com.nns.job.system.core.error.JobAlreadyRunningException if the job has a run in progress
+     */
+    JobInstance onStart(String jobCode, java.util.function.LongConsumer onCreated) {
         Instant now = Instant.now();
         jobInstance.setStartTime(now);
         jobInstance.setLastModifiedDateTime(now);
         jobInstance.setStatus(RunStatus.RUNNING);
-        jobInstanceService.createJobInstance(jobInstance);
+        jobInstanceService.startRun(jobInstance, jobCode, onCreated);
         log.info("Started job instance {} (job id {}, trigger {}, environment {})", jobInstance.getId(),
                 jobInstance.getJobId(), jobInstance.getTriggerSource(), jobInstance.getEnvironment());
         return jobInstance;
@@ -42,10 +48,12 @@ class JobInstanceLifeCycleCallback {
         jobInstance.setFailureReason(ErrorMessages.truncate(outcome.failureReason()));
         jobInstance.setErrorClass(outcome.errorClass());
         jobInstance.setNewWatermark(jobInstance.isDryRun() ? null : outcome.watermark());
-        jobInstanceService.updateJobInstance(jobInstance);
+        jobInstanceService.finishRun(jobInstance);
 
         if (outcome.status() == RunStatus.FAILED) {
-            log.error("Job instance {} failed: {}", jobInstance.getId(), outcome.failureReason());
+            log.error("Job instance {} FAILED: {}", jobInstance.getId(), outcome.failureReason());
+        } else if (outcome.status() == RunStatus.CANCELLED) {
+            log.warn("Job instance {} CANCELLED: {}", jobInstance.getId(), outcome.failureReason());
         } else {
             log.info("Job instance {} {}: read {}, loaded {}, failed {}", jobInstance.getId(), outcome.status(),
                     outcome.recordsRead(), outcome.recordsLoaded(), outcome.recordsFailed());

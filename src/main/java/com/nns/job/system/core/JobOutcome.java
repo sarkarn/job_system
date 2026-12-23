@@ -22,6 +22,7 @@ final class JobOutcome {
     private String errorClass;
     private String jobFailure;
     private String watermark;
+    private String cancelReason;
 
     void taskSucceeded(JobTaskResult result) {
         tasks++;
@@ -52,6 +53,11 @@ final class JobOutcome {
         }
     }
 
+    /** The run was cancelled; it ends CANCELLED whatever its tasks did. */
+    void cancelled(String reason) {
+        cancelReason = reason;
+    }
+
     private void add(JobTaskResult result) {
         recordsRead += result.getRecordsRead();
         recordsLoaded += result.getRecordsLoaded();
@@ -59,12 +65,16 @@ final class JobOutcome {
         pages += result.getPages();
     }
 
-    /** Where the next incremental run starts, or {@code null}; never set for a FAILED job. */
+    /** Where the next incremental run starts, or {@code null}; only set for SUCCEEDED and PARTIAL runs. */
     String watermark() {
-        return status() == RunStatus.FAILED ? null : watermark;
+        RunStatus status = status();
+        return status == RunStatus.SUCCEEDED || status == RunStatus.PARTIAL ? watermark : null;
     }
 
     RunStatus status() {
+        if (cancelReason != null) {
+            return RunStatus.CANCELLED;
+        }
         if (jobFailure != null || failedTasks > 0) {
             return RunStatus.FAILED;
         }
@@ -72,6 +82,9 @@ final class JobOutcome {
     }
 
     String failureReason() {
+        if (cancelReason != null) {
+            return "Cancelled: " + cancelReason;
+        }
         if (jobFailure != null) {
             return jobFailure;
         }

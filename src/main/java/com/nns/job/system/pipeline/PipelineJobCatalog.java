@@ -4,12 +4,14 @@ import com.nns.job.system.config.JobSystemProperties;
 import com.nns.job.system.connector.ConnectorRegistry;
 import com.nns.job.system.core.JobCatalog;
 import com.nns.job.system.core.JobFactory;
+import com.nns.job.system.core.RunListener;
 import com.nns.job.system.core.ratelimit.RateLimiterRegistry;
 import com.nns.job.system.core.retry.Sleeper;
 import com.nns.job.system.definition.DefinitionException;
 import com.nns.job.system.definition.DefinitionLoader;
 import com.nns.job.system.definition.ResolvedJob;
 import com.nns.job.system.secret.SecretResolver;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.env.Environment;
 import org.springframework.core.io.support.ResourcePatternResolver;
 import org.springframework.stereotype.Component;
@@ -31,6 +33,13 @@ public class PipelineJobCatalog implements JobCatalog {
     private static final GenericHandler DEFAULT_HANDLER = new GenericHandler();
 
     private final List<JobFactory> factories;
+    private final ResourcePatternResolver resources;
+    private final Environment environment;
+    private final JobSystemProperties properties;
+    private final ConnectorRegistry connectors;
+    private final Map<String, RecordHook> hooks;
+    private final Map<String, GenericHandler> handlers;
+    private final PipelineServices services;
 
     public PipelineJobCatalog(ResourcePatternResolver resources,
                               Environment environment,
@@ -41,12 +50,53 @@ public class PipelineJobCatalog implements JobCatalog {
                               SecretResolver secrets,
                               RateLimiterRegistry rateLimiters,
                               Sleeper sleeper,
-                              PipelineTracker tracker) {
-        List<ResolvedJob> jobs = new DefinitionLoader(resources, properties.definitions().location(),
-                properties.environment(), environment, connectors).load();
-        PipelineServices services = new PipelineServices(secrets, rateLimiters, sleeper, tracker);
+                              PipelineTracker tracker,
+                              ObjectProvider<RunListener> listeners) {
+        this.resources = resources;
+        this.environment = environment;
+        this.properties = properties;
+        this.connectors = connectors;
+        this.hooks = hooks;
+        this.handlers = handlers;
+        List<RunListener> runListeners = listeners.orderedStream().toList();
+        this.services = new PipelineServices(secrets, rateLimiters, sleeper, tracker,
+                (jobCode, error) -> runListeners.forEach(listener -> {
+                    try {
+                        listener.retrying(jobCode, error);
+                    } catch (RuntimeException ignored) {
+                        // a listener never changes the run
+                    }
+                }));
 
         List<String> problems = new ArrayList<>();
+        List<JobFactory> built = build(problems);
+        if (!problems.isEmpty()) {
+            throw new DefinitionException(problems);
+        }
+        this.factories = List.copyOf(built);
+    }
+
+    /**
+     * Reads the definitions again, as a restart would, and returns the problems that would stop
+     * {@code jobCode} from loading: its own, and those of shared files (connections, job types,
+     * environments). The running jobs are not changed.
+     */
+    public List<String> validate(String jobCode) {
+        List<String> problems = new ArrayList<>();
+        try {
+            build(problems);
+        } catch (DefinitionException ex) {
+            problems.addAll(ex.problems());
+        }
+        String marker = "(job '" + jobCode + "')";
+        return problems.stream()
+                .filter(problem -> problem.contains(marker) || !problem.contains("(job '"))
+                .toList();
+    }
+
+    private List<JobFactory> build(List<String> problems) {
+        List<ResolvedJob> jobs = new DefinitionLoader(resources, properties.definitions().location(),
+                properties.environment(), environment, connectors).load();
         List<JobFactory> built = new ArrayList<>();
         for (ResolvedJob job : jobs) {
             String where = job.file() + " (job '" + job.jobCode() + "')";
@@ -59,10 +109,7 @@ public class PipelineJobCatalog implements JobCatalog {
                 problems.add(where + ": " + ex.getMessage());
             }
         }
-        if (!problems.isEmpty()) {
-            throw new DefinitionException(problems);
-        }
-        this.factories = List.copyOf(built);
+        return built;
     }
 
     @Override

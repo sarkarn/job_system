@@ -39,6 +39,8 @@ class JobExecutorTest {
     private final Sleeper recordingSleeper = sleeps::add;
     private final FakeJobInstanceService jobInstances = new FakeJobInstanceService();
     private final FakeJobTaskInstanceService taskInstances = new FakeJobTaskInstanceService();
+    private final ActiveRuns activeRuns = new ActiveRuns();
+    private final RecordingListener listener = new RecordingListener();
     private ExecutorService pool;
     private AsyncTaskExecutor taskExecutor;
     private JobEntity job;
@@ -391,6 +393,128 @@ class JobExecutorTest {
         assertThat(result.getEnvironment()).isEqualTo("unit-test");
     }
 
+    // ------------------------------------------------------------------ claims, cancellation, listeners
+
+    @Test
+    void aSecondRun_whileTheJobIsRunning_isRefused_andTheJobIsReleasedAfterwards() throws Exception {
+        java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        JobFactory blocking = factory(null, () -> List.of(blockingTask(started, release)));
+        JobExecutor first = new JobExecutor(job, blocking, RunTrigger.MANUAL, RunOptions.NONE,
+                dependencies(THREE_ATTEMPTS_NO_DELAY));
+        RunControl control = first.begin();
+        java.util.concurrent.Future<JobInstance> firstResult = pool.submit(first::proceed);
+        assertThat(started.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+
+        assertThatThrownBy(() -> run(factory(null, List::of)))
+                .isInstanceOf(com.nns.job.system.core.error.JobAlreadyRunningException.class)
+                .hasMessageContaining("run " + control.runId());
+        assertThat(activeRuns.contains(control.runId())).isTrue();
+
+        release.countDown();
+        assertThat(firstResult.get(5, java.util.concurrent.TimeUnit.SECONDS).getStatus()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(activeRuns.size()).isZero();
+        assertThat(jobInstances.claims).isEmpty();
+        assertThat(run(factory(null, List::of)).getStatus()).isEqualTo(RunStatus.SUCCEEDED);
+    }
+
+    @Test
+    void cancel_interruptsTheTasks_andTheRunEndsCancelled_withoutAWatermark() throws Exception {
+        java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch never = new java.util.concurrent.CountDownLatch(1);
+        AtomicInteger attempts = new AtomicInteger();
+        Task blocking = new Task(null) {
+            @Override
+            public JobTaskResult execute() throws Exception {
+                attempts.incrementAndGet();
+                started.countDown();
+                never.await();
+                return new JobTaskResult();
+            }
+        };
+        JobFactory factory = factory(null, () -> List.of(blocking, returning(new JobTaskResult(1, 1, 0, 1, "w1"))));
+        JobExecutor executor = new JobExecutor(job, factory, RunTrigger.MANUAL, RunOptions.NONE,
+                dependencies(THREE_ATTEMPTS_NO_DELAY));
+        RunControl control = executor.begin();
+        java.util.concurrent.Future<JobInstance> result = pool.submit(executor::proceed);
+        assertThat(started.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (taskInstances.all().stream().noneMatch(t -> t.getStatus() == RunStatus.SUCCEEDED)) {
+            assertThat(System.nanoTime()).isLessThan(deadline);
+            Thread.sleep(5);
+        }
+
+        assertThat(control.cancel("stop please")).isTrue();
+        assertThat(control.cancel("again")).isFalse();
+        JobInstance run = result.get(5, java.util.concurrent.TimeUnit.SECONDS);
+
+        assertThat(run.getStatus()).isEqualTo(RunStatus.CANCELLED);
+        assertThat(run.getFailureReason()).isEqualTo("Cancelled: stop please");
+        assertThat(run.getNewWatermark()).isNull();
+        assertThat(attempts).hasValue(1); // an interrupted task is not retried
+        assertThat(taskInstances.all()).extracting(JobTaskInstance::getStatus)
+                .containsExactlyInAnyOrder(RunStatus.CANCELLED, RunStatus.SUCCEEDED);
+        assertThat(activeRuns.size()).isZero();
+        assertThat(jobInstances.claims).isEmpty();
+    }
+
+    @Test
+    void cancelBeforeTheTasksStart_runsNoTask() {
+        AtomicInteger attempts = new AtomicInteger();
+        JobInstancePreExecuteCallback cancelItself = () -> activeRuns.all().forEach(run -> run.cancel("not today"));
+        JobInstance result = run(factory(cancelItself, () -> List.of(throwing(attempts, IllegalStateException::new))));
+
+        assertThat(result.getStatus()).isEqualTo(RunStatus.CANCELLED);
+        assertThat(result.getFailureReason()).isEqualTo("Cancelled: not today");
+        assertThat(attempts).hasValue(0);
+    }
+
+    @Test
+    void listeners_hearTheStart_theEnd_andEachRetry_andCannotBreakTheRun() {
+        listener.failOnFinish = true;
+        ScriptedTask flaky = new ScriptedTask(null, 2);
+        JobInstance result = run(factory(null, () -> List.of(flaky)));
+
+        assertThat(result.getStatus()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(listener.events).containsExactly("started RUNNING", "retry UnitJob", "retry UnitJob",
+                "finished SUCCEEDED");
+    }
+
+    private static Task blockingTask(java.util.concurrent.CountDownLatch started,
+                                     java.util.concurrent.CountDownLatch release) {
+        return new Task(null) {
+            @Override
+            public JobTaskResult execute() throws Exception {
+                started.countDown();
+                release.await();
+                return new JobTaskResult();
+            }
+        };
+    }
+
+    private static final class RecordingListener implements RunListener {
+        final List<String> events = Collections.synchronizedList(new ArrayList<>());
+        volatile boolean failOnFinish;
+
+        @Override
+        public void runStarted(JobFactory job, JobInstance run) {
+            events.add("started " + run.getStatus());
+        }
+
+        @Override
+        public void runFinished(JobFactory job, JobInstance run) {
+            events.add("finished " + run.getStatus());
+            if (failOnFinish) {
+                throw new IllegalStateException("listener bug");
+            }
+        }
+
+        @Override
+        public void retrying(String jobCode, Throwable error) {
+            events.add("retry " + jobCode);
+        }
+    }
+
     // ------------------------------------------------------------------ helpers
 
     private JobInstance run(JobFactory factory) {
@@ -403,7 +527,7 @@ class JobExecutorTest {
 
     private JobExecutor.Dependencies dependencies(RetryPolicy defaultPolicy) {
         return new JobExecutor.Dependencies(taskExecutor, defaultPolicy, recordingSleeper, "unit-test",
-                jobInstances, taskInstances, java.util.concurrent.ConcurrentHashMap.newKeySet());
+                jobInstances, taskInstances, activeRuns, List.of(listener));
     }
 
     private static RetryPolicy policy(int maxAttempts, boolean retryUnclassified, Duration... backoff) {
@@ -487,11 +611,28 @@ class JobExecutorTest {
         final AtomicInteger updates = new AtomicInteger();
         volatile JobInstance last;
 
+        /** Job id -> the run holding it, like JOB.RUNNING_INSTANCE_ID. */
+        final java.util.Map<Long, Long> claims = new java.util.concurrent.ConcurrentHashMap<>();
+
         @Override
-        public JobInstance createJobInstance(JobInstance jobInstance) {
-            jobInstance.setId(ids.incrementAndGet());
-            last = jobInstance;
-            return jobInstance;
+        public synchronized JobInstance startRun(JobInstance run, String jobCode, java.util.function.LongConsumer onCreated) {
+            Long holder = claims.get(run.getJobId());
+            if (holder != null) {
+                throw new com.nns.job.system.core.error.JobAlreadyRunningException(jobCode, holder);
+            }
+            run.setId(ids.incrementAndGet());
+            claims.put(run.getJobId(), run.getId());
+            last = run;
+            onCreated.accept(run.getId());
+            return run;
+        }
+
+        @Override
+        public JobInstance finishRun(JobInstance run) {
+            updates.incrementAndGet();
+            last = run;
+            claims.remove(run.getJobId(), run.getId());
+            return run;
         }
 
         @Override
@@ -502,7 +643,33 @@ class JobExecutorTest {
         }
 
         @Override
-        public void deleteJobInstanceOlderThanNinetyDays() {
+        public List<JobInstance> recentRuns(Long jobId, int limit) {
+            return List.of();
+        }
+
+        @Override
+        public List<JobInstance> findByStatus(RunStatus status) {
+            return List.of();
+        }
+
+        @Override
+        public java.util.Optional<Long> runningRunId(Long jobId) {
+            return java.util.Optional.ofNullable(claims.get(jobId));
+        }
+
+        @Override
+        public boolean failIfRunning(Long runId, String reason) {
+            return false;
+        }
+
+        @Override
+        public int releaseOrphanClaims() {
+            return 0;
+        }
+
+        @Override
+        public void releaseJob(Long jobId, Long runId) {
+            claims.remove(jobId, runId);
         }
 
         @Override
@@ -535,10 +702,6 @@ class JobExecutorTest {
         @Override
         public JobTaskInstance updateJobTaskInstance(JobTaskInstance instance) {
             return instance;
-        }
-
-        @Override
-        public void deleteTaskInstanceOlderThanNinetyDays() {
         }
 
         @Override

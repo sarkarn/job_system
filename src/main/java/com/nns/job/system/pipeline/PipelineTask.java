@@ -29,6 +29,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.Map;
 
 /**
@@ -92,7 +93,8 @@ public class PipelineTask extends Task {
         Performance performance = job.definition().performance();
         Incremental incremental = job.definition().incremental();
         PipelineTracker tracker = options.dryRun() ? PipelineTracker.readOnly(services.tracker()) : services.tracker();
-        Retrier retrier = new Retrier(performance.retryPolicy(), services.sleeper());
+        Retrier retrier = new Retrier(performance.retryPolicy(), services.sleeper(),
+                error -> services.retrying().accept(job.jobCode(), error));
         RateLimiter limiter = performance.rateLimitPerMinute() == null ? null
                 : services.rateLimiters().forKey(job.source().connection().name(), performance.rateLimitPerMinute());
 
@@ -110,6 +112,10 @@ public class PipelineTask extends Task {
 
             PipelineContext context = new PipelineContext(job, reader, writer, transformer);
             while (true) {
+                if (Thread.currentThread().isInterrupted()) {
+                    // Cancelled: stop between pages, after the last page's checkpoint was saved.
+                    throw new CancellationException("Stopped after " + progress.pages + " page(s)");
+                }
                 int pageNo = progress.pages + 1;
                 Object pageCursor = progress.cursor;
                 Page page = retrier.call(code + ": read page " + pageNo, () -> {

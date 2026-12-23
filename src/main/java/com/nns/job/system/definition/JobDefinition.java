@@ -1,5 +1,8 @@
 package com.nns.job.system.definition;
 
+import com.nns.job.system.core.JobSchedule;
+import com.nns.job.system.core.NotificationSettings;
+
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -12,11 +15,14 @@ import java.util.regex.Pattern;
  * @param templates   templates to apply instead of the job type's default template
  * @param incremental optional; read only records changed since the last run
  * @param handler     name of a GenericHandler bean that replaces the default extract/transform/load
+ * @param schedule     optional; when the job runs by itself, and in which environments
+ * @param notification optional; who is told about the job's runs
  */
 public record JobDefinition(String jobCode, String description, Boolean enabled, String jobType,
                             List<String> templates, EndpointDefinition source, EndpointDefinition destination,
                             TransformDefinition transform, Incremental incremental, ErrorHandling errorHandling,
-                            Tracking tracking, Performance performance, String handler) {
+                            Tracking tracking, Performance performance, String handler,
+                            JobSchedule schedule, NotificationSettings notification) {
 
     private static final Pattern CODE = Pattern.compile("[A-Za-z0-9_-]{1,100}");
 

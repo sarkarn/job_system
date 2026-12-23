@@ -4,7 +4,19 @@ import com.nns.job.system.core.ratelimit.RateLimiterRegistry;
 import com.nns.job.system.core.retry.Sleeper;
 import com.nns.job.system.secret.SecretResolver;
 
-/** Shared services every pipeline run uses. */
+import java.util.function.BiConsumer;
+
+/**
+ * Shared services every pipeline run uses.
+ *
+ * @param retrying told (job code, error) about each page read or batch write about to be retried
+ */
 public record PipelineServices(SecretResolver secrets, RateLimiterRegistry rateLimiters, Sleeper sleeper,
-                               PipelineTracker tracker) {
+                               PipelineTracker tracker, BiConsumer<String, Exception> retrying) {
+
+    public PipelineServices(SecretResolver secrets, RateLimiterRegistry rateLimiters, Sleeper sleeper,
+                            PipelineTracker tracker) {
+        this(secrets, rateLimiters, sleeper, tracker, (jobCode, error) -> {
+        });
+    }
 }

@@ -4,10 +4,10 @@ package com.nns.job.system.core;
 public enum RunTrigger {
     /** The REST API. */
     API,
-    /** The scheduler (Phase 4). */
+    /** The job's cron schedule. */
     SCHEDULE,
     /** Code calling JobRunner directly, e.g. a test or a command-line runner. */
     MANUAL,
-    /** POST /api/runs/{id}/resume: carries on from a failed run. */
+    /** POST /api/runs/{id}/resume: carries on from a failed or cancelled run. */
     RESUME
 }

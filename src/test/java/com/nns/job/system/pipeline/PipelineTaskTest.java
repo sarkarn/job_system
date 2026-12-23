@@ -181,7 +181,7 @@ class PipelineTaskTest {
             ConnectionDefinition out = new ConnectionDefinition("out", "fake", null, Map.of());
             JobDefinition definition = new JobDefinition("fake_job", null, true, null, null,
                     new EndpointDefinition("in", Map.of()), new EndpointDefinition("out", Map.of()),
-                    transform, incremental, errorHandling, tracking, performance, null);
+                    transform, incremental, errorHandling, tracking, performance, null, null, null);
             ResolvedJob job = new ResolvedJob(definition, "FAKE", "jobs/fake.yml",
                     SourceBinding.bind(source, in, Map.of()), DestinationBinding.bind(destination, out, Map.of()));
             PipelineTask task = new PipelineTask(job, new RecordTransformer(definition.transform(), hook),
@@ -571,7 +571,7 @@ class PipelineTaskTest {
         JobDefinition definition = new JobDefinition("fake_job", null, true, null, null,
                 new EndpointDefinition("in", Map.of()), new EndpointDefinition("out", Map.of()),
                 new TransformDefinition(null, List.of("name"), null, null), null,
-                new ErrorHandling("fail_fast", null, null), null, performance(null, null, null), null);
+                new ErrorHandling("fail_fast", null, null), null, performance(null, null, null), null, null, null);
         FakeSource source = new FakeSource(List.of(List.of(rec(1, null))));
         ResolvedJob job = new ResolvedJob(definition, "FAKE", "jobs/fake.yml",
                 SourceBinding.bind(source, in, Map.of()), DestinationBinding.bind(new FakeDestination(), out, Map.of()));

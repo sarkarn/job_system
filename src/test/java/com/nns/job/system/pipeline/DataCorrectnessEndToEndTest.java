@@ -1,5 +1,6 @@
 package com.nns.job.system.pipeline;
 
+import com.nns.job.system.ApiRuns;
 import com.jayway.jsonpath.JsonPath;
 import com.nns.job.system.connector.LoadResult;
 import com.nns.job.system.connector.Page;
@@ -37,6 +38,11 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+
+import jakarta.mail.BodyPart;
+import jakarta.mail.internet.MimeMessage;
+import jakarta.mail.internet.MimeMultipart;
+import org.springframework.mail.javamail.JavaMailSenderImpl;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -85,11 +91,26 @@ class DataCorrectnessEndToEndTest {
         }
     }
 
+    /** Keeps sent emails instead of sending them. */
+    static class CapturingMailSender extends JavaMailSenderImpl {
+        final List<MimeMessage> sent = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        @Override
+        protected void doSend(MimeMessage[] mimeMessages, Object[] originalMessages) {
+            sent.addAll(List.of(mimeMessages));
+        }
+    }
+
     @TestConfiguration
     static class Handlers {
         @Bean
         CrashOnce crashOnce() {
             return new CrashOnce();
+        }
+
+        @Bean
+        CapturingMailSender mailSender() {
+            return new CapturingMailSender();
         }
     }
 
@@ -103,6 +124,8 @@ class DataCorrectnessEndToEndTest {
     JobInstanceRepository jobInstanceRepository;
     @Autowired
     CrashOnce crashOnce;
+    @Autowired
+    CapturingMailSender mailSender;
 
     @BeforeAll
     static void tables() throws Exception {
@@ -141,7 +164,7 @@ class DataCorrectnessEndToEndTest {
         if (body != null) {
             request.contentType(MediaType.APPLICATION_JSON).content(body);
         }
-        return mockMvc.perform(request);
+        return ApiRuns.finished(mockMvc, request);
     }
 
     private static long runId(ResultActions result) throws Exception {
@@ -186,6 +209,29 @@ class DataCorrectnessEndToEndTest {
         });
         assertThat(appDb.queryForObject("SELECT sum(record_count) FROM job_write_log WHERE job_instance_id = ?"
                 + " AND scope = 'BATCH' AND status = 'SUCCEEDED'", Long.class, runId)).isEqualTo(499);
+
+        // One email to the job's owners, with the failed row attached as CSV (keys and errors, no data).
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (mailSender.sent.isEmpty() && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        assertThat(mailSender.sent).hasSize(1);
+        MimeMessage mail = mailSender.sent.getFirst();
+        assertThat(mail.getAllRecipients()).extracting(Object::toString).containsExactly("data-owners@example.com");
+        assertThat(mail.getSubject()).isEqualTo("[test] Contacts check: run " + runId + " PARTIAL");
+        MimeMultipart parts = (MimeMultipart) mail.getContent();
+        String csv = null;
+        for (int i = 0; i < parts.getCount(); i++) {
+            BodyPart part = parts.getBodyPart(i);
+            if (("failed-records-run-" + runId + ".csv").equals(part.getFileName())) {
+                csv = new String(part.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            }
+        }
+        assertThat(csv).isNotNull()
+                .contains("page,stage,scope,record_key,record_count,error,time")
+                .contains("1,LOAD,RECORD,250,1,")
+                .contains("SQLState 23514")
+                .doesNotContain("not-an-email");
     }
 
     @Test
@@ -196,7 +242,7 @@ class DataCorrectnessEndToEndTest {
                 .andExpect(jsonPath("$.newWatermark").doesNotExist()));
         assertThat(count("dw.contacts_resumed")).isEqualTo(200);
 
-        mockMvc.perform(post("/api/runs/{id}/resume", failedRun))
+        ApiRuns.finished(mockMvc, post("/api/runs/{id}/resume", failedRun))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.jobCode").value("e3_resumable"))
                 .andExpect(jsonPath("$.status").value("SUCCEEDED"))
@@ -240,7 +286,7 @@ class DataCorrectnessEndToEndTest {
         abandoned.setStartTime(Instant.now());
         abandoned = jobInstanceRepository.save(abandoned);
 
-        mockMvc.perform(post("/api/runs/{id}/resume", abandoned.getId()))
+        ApiRuns.finished(mockMvc, post("/api/runs/{id}/resume", abandoned.getId()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("SUCCEEDED"))
                 .andExpect(jsonPath("$.recordsLoaded").value(500));

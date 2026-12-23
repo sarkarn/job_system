@@ -1,23 +1,54 @@
 package com.nns.job.system.service;
 
+import com.nns.job.system.core.RunStatus;
+import com.nns.job.system.core.error.JobAlreadyRunningException;
 import com.nns.job.system.db.entity.JobInstance;
 
+import java.util.List;
 import java.util.Optional;
+import java.util.function.LongConsumer;
 
 public interface JobInstanceService {
 
-    public JobInstance createJobInstance(JobInstance jobInstance);
+    /**
+     * Saves a new run and claims its job, in one transaction: at most one run per job is active.
+     *
+     * @param onCreated called with the run's id before the transaction commits
+     * @throws JobAlreadyRunningException if another run holds the job; nothing is saved then
+     */
+    JobInstance startRun(JobInstance run, String jobCode, LongConsumer onCreated);
 
-    public JobInstance updateJobInstance(JobInstance jobInstance);
+    /** Saves the run's end and releases its job, in one transaction. */
+    JobInstance finishRun(JobInstance run);
 
-    public void deleteJobInstanceOlderThanNinetyDays();
+    JobInstance updateJobInstance(JobInstance jobInstance);
 
     Optional<JobInstance> findById(Long id);
 
     /** The job's most recent run, dry runs left out. */
     Optional<JobInstance> findLatestRun(Long jobId);
 
+    /** The job's most recent runs, newest first, dry runs included. */
+    List<JobInstance> recentRuns(Long jobId, int limit);
+
+    List<JobInstance> findByStatus(RunStatus status);
+
     /** Where the job's next incremental run starts: the watermark of its latest SUCCEEDED or PARTIAL run. */
     Optional<String> lastWatermark(Long jobId);
 
+    /** The run that holds the job (JOB.RUNNING_INSTANCE_ID), if any. */
+    Optional<Long> runningRunId(Long jobId);
+
+    /**
+     * Marks the run FAILED with this reason and releases its job, but only if it is still RUNNING.
+     *
+     * @return false if the run had already ended (it finished while the caller looked at it)
+     */
+    boolean failIfRunning(Long runId, String reason);
+
+    /** Releases claims held by runs that are not RUNNING. @return how many were released */
+    int releaseOrphanClaims();
+
+    /** Clears the job's claim if {@code runId} holds it. */
+    void releaseJob(Long jobId, Long runId);
 }

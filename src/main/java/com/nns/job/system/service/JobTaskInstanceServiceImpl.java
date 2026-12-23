@@ -30,8 +30,4 @@ public class JobTaskInstanceServiceImpl implements JobTaskInstanceService {
         return jobTaskInstanceRepository.findByJobInstanceId(jobInstanceId);
     }
 
-    @Override
-    public void deleteTaskInstanceOlderThanNinetyDays() {
-        // Implemented as a scheduled clean-up in Phase 4 (plan item 4.6).
-    }
 }

@@ -8,5 +8,12 @@ public enum RunStatus {
     /** Finished, but some records failed (see records_failed). */
     PARTIAL,
     /** Did not finish. */
-    FAILED
+    FAILED,
+    /** Stopped on request (POST /api/runs/{id}/cancel, a run time limit, or shutdown). */
+    CANCELLED;
+
+    /** Whether the run has ended. */
+    public boolean finished() {
+        return this != RUNNING;
+    }
 }

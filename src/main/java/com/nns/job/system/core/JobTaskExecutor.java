@@ -4,21 +4,25 @@ import com.nns.job.system.core.retry.RetryPolicy;
 import com.nns.job.system.core.retry.Sleeper;
 import com.nns.job.system.db.entity.JobTaskInstance;
 import com.nns.job.system.service.JobTaskInstanceService;
+import org.slf4j.MDC;
 
 import java.util.concurrent.Callable;
+import java.util.function.Consumer;
 
 /** Runs one task of one job instance on the task thread pool. */
 public class JobTaskExecutor extends AbstractJobTaskExecutor implements Callable<JobTaskResult> {
 
     private final JobTaskInstance jobTaskInstance = new JobTaskInstance();
     private final JobTaskInstanceService jobTaskInstanceService;
+    private final RunControl run;
 
-    JobTaskExecutor(Task task, Long jobId, Long jobInstanceId, RetryPolicy retryPolicy, Sleeper sleeper,
-                    JobTaskInstanceService jobTaskInstanceService) {
-        super(task, retryPolicy, sleeper);
+    JobTaskExecutor(Task task, Long jobId, RunControl run, RetryPolicy retryPolicy, Sleeper sleeper,
+                    Consumer<Exception> onRetry, JobTaskInstanceService jobTaskInstanceService) {
+        super(task, retryPolicy, sleeper, onRetry);
         this.jobTaskInstanceService = jobTaskInstanceService;
+        this.run = run;
         jobTaskInstance.setJobId(jobId);
-        jobTaskInstance.setJobInstanceId(jobInstanceId);
+        jobTaskInstance.setJobInstanceId(run.runId());
         task.setJobTaskInstance(jobTaskInstance);
     }
 
@@ -30,6 +34,18 @@ public class JobTaskExecutor extends AbstractJobTaskExecutor implements Callable
 
     @Override
     public JobTaskResult call() throws Exception {
-        return executeWith(new JobTaskInstanceLifeCycleCallback(jobTaskInstance, jobTaskInstanceService));
+        boolean entered = run.enter();
+        MDC.put(JobExecutor.MDC_JOB, run.jobCode());
+        MDC.put(JobExecutor.MDC_RUN, String.valueOf(run.runId()));
+        try {
+            return executeWith(new JobTaskInstanceLifeCycleCallback(jobTaskInstance, jobTaskInstanceService),
+                    run::isCancelled);
+        } finally {
+            if (entered) {
+                MDC.remove(JobExecutor.MDC_JOB);
+                MDC.remove(JobExecutor.MDC_RUN);
+                run.exit();
+            }
+        }
     }
 }

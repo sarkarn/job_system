@@ -54,7 +54,7 @@ class JobSystemApplicationTests {
 
     @Test
     void testJob_runsAllTasks_andRecordsTheRun() throws Exception {
-        String body = mockMvc.perform(post("/api/jobs/{code}/runs", TestJobFactory.JOB_CODE))
+        String body = ApiRuns.finished(mockMvc, post("/api/jobs/{code}/runs", TestJobFactory.JOB_CODE))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("SUCCEEDED"))
                 .andExpect(jsonPath("$.jobCode").value(TestJobFactory.JOB_CODE))
@@ -80,7 +80,7 @@ class JobSystemApplicationTests {
 
     @Test
     void failingJob_isRecordedAsFailed_withItsReason() throws Exception {
-        String body = mockMvc.perform(post("/api/jobs/{code}/runs", FailingJobFactory.JOB_CODE))
+        String body = ApiRuns.finished(mockMvc, post("/api/jobs/{code}/runs", FailingJobFactory.JOB_CODE))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("FAILED"))
                 .andReturn().getResponse().getContentAsString();
@@ -102,7 +102,7 @@ class JobSystemApplicationTests {
 
     @Test
     void jobWithFailedRecords_endsPartial_withCountersStored() throws Exception {
-        String body = mockMvc.perform(post("/api/jobs/{code}/runs", PartialJobFactory.JOB_CODE))
+        String body = ApiRuns.finished(mockMvc, post("/api/jobs/{code}/runs", PartialJobFactory.JOB_CODE))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("PARTIAL"))
                 .andExpect(jsonPath("$.recordsRead").value(20))

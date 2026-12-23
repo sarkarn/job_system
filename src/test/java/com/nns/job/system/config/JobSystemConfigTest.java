@@ -56,7 +56,12 @@ class JobSystemConfigTest {
         JobSystemProperties properties = new JobSystemProperties("test",
                 new JobSystemProperties.TaskSettings(1, List.of(Duration.ZERO), 0, Duration.ZERO, true),
                 new JobSystemProperties.PoolSettings(core, max, queue),
-                new JobSystemProperties.Definitions("classpath:job-definitions/"));
+                new JobSystemProperties.Definitions("classpath:job-definitions/"),
+                new JobSystemProperties.RunSettings(4, 100, Duration.ofMinutes(1), Duration.ofHours(6)),
+                new JobSystemProperties.Retention(Duration.ofDays(90), "-"),
+                new JobSystemProperties.Security(List.of()),
+                new JobSystemProperties.Notification("job-system@localhost"),
+                new JobSystemProperties.Scheduling(false));
         ThreadPoolTaskExecutor executor = new JobSystemConfig().jobTaskExecutor(properties);
         executor.initialize();
         return executor;

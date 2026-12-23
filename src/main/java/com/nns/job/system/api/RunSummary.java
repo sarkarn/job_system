@@ -1,26 +1,61 @@
 package com.nns.job.system.api;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.nns.job.system.core.RunStatus;
 import com.nns.job.system.core.RunTrigger;
 import com.nns.job.system.db.entity.JobInstance;
+import com.nns.job.system.db.entity.JobTaskInstance;
 
 import java.time.Instant;
+import java.util.List;
 
 /**
- * Result of one job run, as returned by the API. Times are UTC.
+ * One job run, as returned by the API. Times are UTC. While a run is in progress its record
+ * counts are the totals its tasks have saved so far (pipeline jobs save them after each page).
  *
  * @param newWatermark     where the job's next incremental run starts (SUCCEEDED and PARTIAL runs only)
- * @param resumedFromRunId the failed run this run carried on from
+ * @param resumedFromRunId the run this run carried on from
+ * @param cancelRequested  the run is still going, but has been asked to stop
+ * @param tasks            the run's tasks; only in GET /api/runs/{id}
  */
 public record RunSummary(Long runId, String jobCode, RunStatus status, RunTrigger trigger, String environment,
                          boolean dryRun, long recordsRead, long recordsLoaded, long recordsFailed, int pages,
                          String newWatermark, Long resumedFromRunId, Instant startTime, Instant endTime,
-                         String failureReason, String errorClass) {
+                         String failureReason, String errorClass,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) Boolean cancelRequested,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) List<TaskSummary> tasks) {
+
+    /** One task of a run. */
+    public record TaskSummary(Long taskId, RunStatus status, int attempts, long recordsRead, long recordsLoaded,
+                              long recordsFailed, int pages, Instant startTime, Instant endTime,
+                              String failureReason, String errorClass) {
+
+        static TaskSummary of(JobTaskInstance task) {
+            return new TaskSummary(task.getId(), task.getStatus(), task.getAttempts(), task.getRecordsRead(),
+                    task.getRecordsLoaded(), task.getRecordsFailed(), task.getPages(), task.getStartTime(),
+                    task.getEndTime(), task.getFailureReason(), task.getErrorClass());
+        }
+    }
 
     static RunSummary of(String jobCode, JobInstance instance) {
+        return of(jobCode, instance, null, null);
+    }
+
+    static RunSummary of(String jobCode, JobInstance instance, Boolean cancelRequested, List<JobTaskInstance> tasks) {
+        long read = instance.getRecordsRead();
+        long loaded = instance.getRecordsLoaded();
+        long failed = instance.getRecordsFailed();
+        int pages = instance.getPages();
+        if (instance.getStatus() == RunStatus.RUNNING && tasks != null) {
+            read = tasks.stream().mapToLong(JobTaskInstance::getRecordsRead).sum();
+            loaded = tasks.stream().mapToLong(JobTaskInstance::getRecordsLoaded).sum();
+            failed = tasks.stream().mapToLong(JobTaskInstance::getRecordsFailed).sum();
+            pages = tasks.stream().mapToInt(JobTaskInstance::getPages).sum();
+        }
         return new RunSummary(instance.getId(), jobCode, instance.getStatus(), instance.getTriggerSource(),
-                instance.getEnvironment(), instance.isDryRun(), instance.getRecordsRead(), instance.getRecordsLoaded(),
-                instance.getRecordsFailed(), instance.getPages(), instance.getNewWatermark(), instance.getResumedFromId(),
-                instance.getStartTime(), instance.getEndTime(), instance.getFailureReason(), instance.getErrorClass());
+                instance.getEnvironment(), instance.isDryRun(), read, loaded, failed, pages,
+                instance.getNewWatermark(), instance.getResumedFromId(), instance.getStartTime(), instance.getEndTime(),
+                instance.getFailureReason(), instance.getErrorClass(), cancelRequested,
+                tasks == null ? null : tasks.stream().map(TaskSummary::of).toList());
     }
 }

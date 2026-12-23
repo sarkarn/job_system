@@ -1,6 +1,7 @@
 package com.nns.job.system.definition;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonValue;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -16,6 +17,15 @@ public record EndpointDefinition(String connectionRef, Map<String, Object> optio
             throw new IllegalArgumentException("connectionRef is required");
         }
         options = Map.copyOf(options);
+    }
+
+    /** Written back in the shape it is read from: connectionRef next to the options. */
+    @JsonValue
+    Map<String, Object> toYaml() {
+        Map<String, Object> yaml = new LinkedHashMap<>();
+        yaml.put("connectionRef", connectionRef);
+        yaml.putAll(options);
+        return yaml;
     }
 
     @JsonCreator(mode = JsonCreator.Mode.DELEGATING)

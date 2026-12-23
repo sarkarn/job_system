@@ -1,5 +1,6 @@
 package com.nns.job.system.pipeline;
 
+import com.nns.job.system.ApiRuns;
 import com.nns.job.system.db.repository.JobRepository;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -161,7 +162,7 @@ class PipelineEndToEndTest {
     @Test
     void customers_retryAThrottledRead_rejectABadRecord_andEndPartial_andRerunsAreIdempotent() throws Exception {
         for (int run = 0; run < 2; run++) {
-            mockMvc.perform(post("/api/jobs/{code}/runs", "e2e_customers"))
+            ApiRuns.finished(mockMvc, post("/api/jobs/{code}/runs", "e2e_customers"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.status").value("PARTIAL"))
                     .andExpect(jsonPath("$.recordsRead").value(4))
@@ -178,7 +179,7 @@ class PipelineEndToEndTest {
 
     @Test
     void products_aSecondJobOfTheSameType_needsNoJavaBeyondItsHook() throws Exception {
-        mockMvc.perform(post("/api/jobs/{code}/runs", "e2e_products"))
+        ApiRuns.finished(mockMvc, post("/api/jobs/{code}/runs", "e2e_products"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("SUCCEEDED"))
                 .andExpect(jsonPath("$.recordsLoaded").value(2));

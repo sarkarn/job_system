@@ -11,9 +11,12 @@ Requires Java 21 and Docker.
 ```bash
 docker compose up -d                         # PostgreSQL on localhost:5434
 ./gradlew bootRun                            # Flyway creates the schema on first start
-curl -X POST http://localhost:8080/api/jobs/TestJob/runs
+curl -X POST http://localhost:8080/api/jobs/TestJob/runs   # 202, Location: /api/runs/{id}
+curl http://localhost:8080/api/runs/1                       # poll until status is no longer RUNNING
 ./gradlew test                               # uses in-memory H2; no database needed
 ```
+
+Locally (`JOB_ENVIRONMENT` unset, so `local`) the API is open. Anywhere else set `JOB_API_KEYS` (comma separated) and send one in the `X-API-Key` header; the application does not start without keys outside `local`. `/actuator/health` is always open.
 
 The database connection can be overridden with `JOB_DB_URL`, `JOB_DB_USERNAME` and `JOB_DB_PASSWORD`.
 Task retries, the task thread pool and the environment name recorded on each run are set with the `job-system.*` properties in `application.properties`.
@@ -34,8 +37,8 @@ When a task throws, the class of the exception decides what happens:
 The default retry policy comes from `job-system.task.*`; a job can override it with `JobFactory.retryPolicy()`.
 To keep calls to a shared system under a limit, take a limiter from `RateLimiterRegistry.forKey(name, perMinute)` and call `acquire()` before each call.
 
-`POST /api/jobs/{jobCode}/runs` runs the job and returns when it has finished, with the run id, status (`SUCCEEDED`, `PARTIAL` or `FAILED`) and record counts. Times are UTC.
-It returns 404 for an unknown job and 409 for an inactive one.
+`POST /api/jobs/{jobCode}/runs` starts the job and answers **202** at once, with `Location: /api/runs/{id}`. `GET /api/runs/{id}` shows the run: status (`RUNNING`, then `SUCCEEDED`, `PARTIAL`, `FAILED` or `CANCELLED`), record counts (updated while it runs) and its tasks. Times are UTC.
+Starting returns 404 for an unknown job, 409 for an inactive job or one that is already running (with the running run's id), and 503 if too many runs are waiting to start.
 
 # Pipeline jobs in YAML
 A job that copies records from a REST API (or a Postgres table) into Postgres needs no Java: add a YAML file.
@@ -112,6 +115,50 @@ tracking: {writeLogScope: batch, logPayloads: false}   # writeLogScope: none | b
 - After each page the run's progress is saved. `POST /api/runs/{runId}/resume` starts a new run that carries on from where a failed run stopped. Only the job's latest run can be resumed; use `mode: upsert` so the page that was in progress is not written twice.
 
 
+
+# Operations
+
+## API
+
+| Request | What it does |
+|---|---|
+| `GET /api/jobs` | Every job: type, enabled, schedule, the run in progress, the last run |
+| `GET /api/jobs/{code}` | One job, with its definition after templates and environment overrides. Credentials are masked; secret references (`{secret: name}`) are shown as written |
+| `GET /api/jobs/{code}/validate` | Reads the definitions from disk again and lists what would stop this job loading at the next restart |
+| `GET /api/jobs/{code}/runs?limit=20` | The job's latest runs, newest first |
+| `POST /api/jobs/{code}/runs` | Starts a run (202) |
+| `GET /api/runs/{id}` | A run and its tasks |
+| `GET /api/runs/{id}/failures?limit=100` | The run's failed records from `JOB_WRITE_LOG` |
+| `POST /api/runs/{id}/resume` | Starts a run that carries on from a `FAILED` or `CANCELLED` run (202) |
+| `POST /api/runs/{id}/cancel` | Asks a run to stop (202); it ends `CANCELLED` |
+
+A job runs once at a time. Cancelling interrupts the run's tasks: they stop at their next wait (an HTTP call, a retry delay, a rate limit) or between pages, so a pipeline run can be resumed from its last page. A database statement in progress is not interrupted.
+
+## Schedules and notifications
+
+```yaml
+schedule:
+  cron: "0 0 2 * * *"              # Spring cron (second minute hour day month weekday), UTC
+  enabledEnvironments: [dev, prod] # runs on its schedule only in these environments
+notification:
+  on: [PARTIAL, FAILED]            # the default
+  to: [data-owners@example.com]
+  subject: Customer load           # optional; the job code otherwise
+```
+
+A schedule that fires while the job is still running is skipped with a warning. `JOB_SCHEDULING_ENABLED=false` turns all schedules off.
+Notifications are sent by email when `SPRING_MAIL_HOST` is set (with `SPRING_MAIL_PORT`, `SPRING_MAIL_USERNAME`, `SPRING_MAIL_PASSWORD`, and `JOB_MAIL_FROM` for the sender), and only logged otherwise. Failed records are attached as CSV: page, stage, record key and error, never source data. Dry runs don't notify. A notification that cannot be sent is logged and does not change the run.
+
+## Housekeeping
+
+- Runs share a bounded pool: `job-system.runs.max-concurrent` (4) run at once and `job-system.runs.queue-capacity` (100) can wait. A waiting run already shows as `RUNNING` (its job is claimed) and can be cancelled.
+- Every `job-system.runs.sweep-interval` (1m), and at startup, runs left `RUNNING` by a stopped or crashed application are marked `FAILED` (they can then be resumed), and runs going longer than `job-system.runs.max-duration` (6h, counted from the start request, so time spent waiting counts) are cancelled. Stopping the application cancels the runs in progress; they record `CANCELLED` and can be resumed. This assumes one application node.
+- At 03:30 UTC (`job-system.retention.cron`; `-` turns it off), finished runs older than `job-system.retention.keep` (90d) are deleted with their tasks and write log. Each job's latest run, latest non-dry run and latest run that set a watermark are always kept.
+
+## Monitoring
+
+- `/actuator/health`, `/actuator/info`, `/actuator/metrics`. Metrics: `job.runs` (job, status, trigger), `job.run.duration`, `job.records` (job, outcome), `job.retries`, `job.runs.active`.
+- Every log line written for a run shows `[jobCode:runId]`.
 
 # License
 This project is open source under the Licence MIT.

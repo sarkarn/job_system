@@ -1,6 +1,9 @@
 package com.nns.job.system.api;
 
 import com.nns.job.system.core.error.InvalidRunRequestException;
+import com.nns.job.system.core.error.JobAlreadyRunningException;
+import com.nns.job.system.core.error.RunNotCancellableException;
+import com.nns.job.system.core.error.RunRejectedException;
 import com.nns.job.system.core.error.JobInactiveException;
 import com.nns.job.system.core.error.JobNotFoundException;
 import com.nns.job.system.core.error.RunNotFoundException;
@@ -20,9 +23,25 @@ class ApiExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
     }
 
-    @ExceptionHandler({JobInactiveException.class, RunNotResumableException.class})
+    @ExceptionHandler({JobInactiveException.class, RunNotResumableException.class, RunNotCancellableException.class})
     ProblemDetail conflict(RuntimeException ex) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    /** 409, with the run in progress, so a client can follow it instead. */
+    @ExceptionHandler(JobAlreadyRunningException.class)
+    ProblemDetail alreadyRunning(JobAlreadyRunningException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+        if (ex.getRunningRunId() != null) {
+            problem.setProperty("runningRunId", ex.getRunningRunId());
+            problem.setProperty("runningRun", "/api/runs/" + ex.getRunningRunId());
+        }
+        return problem;
+    }
+
+    @ExceptionHandler(RunRejectedException.class)
+    ProblemDetail rejected(RunRejectedException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
     }
 
     @ExceptionHandler(InvalidRunRequestException.class)

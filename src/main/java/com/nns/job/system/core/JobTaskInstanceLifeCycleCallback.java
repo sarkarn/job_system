@@ -40,7 +40,13 @@ class JobTaskInstanceLifeCycleCallback {
         log.debug("Task instance {} {}", jobTaskInstance.getId(), status);
     }
 
-    void onError(Throwable error) {
+    /** @param cancelled the run was cancelled, so the task ends CANCELLED rather than FAILED */
+    void onError(Throwable error, boolean cancelled) {
+        if (cancelled) {
+            finish(RunStatus.CANCELLED, ErrorMessages.describe(error), error.getClass().getName());
+            log.info("Task instance {} cancelled", jobTaskInstance.getId());
+            return;
+        }
         finish(RunStatus.FAILED, ErrorMessages.describe(error), error.getClass().getName());
         log.error("Task instance {} failed after {} attempt(s)", jobTaskInstance.getId(),
                 jobTaskInstance.getAttempts(), error);

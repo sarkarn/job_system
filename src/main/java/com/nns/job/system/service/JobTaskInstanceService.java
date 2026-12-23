@@ -10,7 +10,5 @@ public interface JobTaskInstanceService {
 
     JobTaskInstance updateJobTaskInstance(JobTaskInstance jobTaskInstance);
 
-    void deleteTaskInstanceOlderThanNinetyDays();
-
     List<JobTaskInstance> findByJobInstanceId(Long jobInstanceId);
 }
