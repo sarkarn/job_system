@@ -18,6 +18,16 @@ public interface JobFactory {
         return jobCode();
     }
 
+    /** Stored in JOB.TYPE when the JOB row is first created; may be {@code null}. */
+    default String jobType() {
+        return null;
+    }
+
+    /** A disabled job cannot be run (the API answers 409), even if its JOB row is active. */
+    default boolean enabled() {
+        return true;
+    }
+
     /** Runs once per job instance before any task starts; may be {@code null}. */
     default JobInstancePreExecuteCallback preExecuteCallback() {
         return null;

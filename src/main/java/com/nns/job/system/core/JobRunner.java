@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** Entry point for running a job by its code. */
 @Service
@@ -29,7 +30,8 @@ public class JobRunner {
     private final JobService jobService;
     private final JobExecutor.Dependencies executorDependencies;
 
-    public JobRunner(List<JobFactory> factories,
+    public JobRunner(List<JobFactory> factoryBeans,
+                     List<JobCatalog> catalogs,
                      JobService jobService,
                      JobInstanceService jobInstanceService,
                      JobTaskInstanceService jobTaskInstanceService,
@@ -37,7 +39,9 @@ public class JobRunner {
                      RetryPolicy defaultRetryPolicy,
                      Sleeper sleeper,
                      JobSystemProperties properties) {
-        this.factories = factories.stream().collect(Collectors.toMap(JobFactory::jobCode, Function.identity(),
+        Stream<JobFactory> all = Stream.concat(factoryBeans.stream(),
+                catalogs.stream().flatMap(catalog -> catalog.jobFactories().stream()));
+        this.factories = all.collect(Collectors.toMap(JobFactory::jobCode, Function.identity(),
                 (a, b) -> {
                     throw new IllegalStateException("Two job factories use the job code '" + a.jobCode() + "': "
                             + a.getClass().getName() + " and " + b.getClass().getName());
@@ -64,7 +68,7 @@ public class JobRunner {
             throw new JobNotFoundException(jobCode);
         }
         JobEntity job = jobService.getByCode(jobCode);
-        if (!job.active()) {
+        if (!factory.enabled() || !job.active()) {
             throw new JobInactiveException(jobCode);
         }
 

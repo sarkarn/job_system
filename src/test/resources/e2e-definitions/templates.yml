@@ -1,0 +1,2 @@
+api_defaults:
+  performance: {pageSize: 2, maxAttempts: 3, backoffSeconds: [0], jitter: 0, rateLimitPerMinute: 6000}

@@ -1,0 +1,58 @@
+package com.nns.job.system.pipeline;
+
+import com.nns.job.system.core.JobFactory;
+import com.nns.job.system.core.Task;
+import com.nns.job.system.core.retry.RetryPolicy;
+import com.nns.job.system.definition.ResolvedJob;
+
+import java.util.List;
+
+/** Makes a job defined in YAML runnable like any other job: one PipelineTask per run. */
+final class PipelineJobFactory implements JobFactory {
+
+    private final ResolvedJob job;
+    private final RecordTransformer transformer;
+    private final GenericHandler handler;
+    private final PipelineServices services;
+
+    PipelineJobFactory(ResolvedJob job, RecordTransformer transformer, GenericHandler handler,
+                       PipelineServices services) {
+        this.job = job;
+        this.transformer = transformer;
+        this.handler = handler;
+        this.services = services;
+    }
+
+    ResolvedJob job() {
+        return job;
+    }
+
+    @Override
+    public String jobCode() {
+        return job.jobCode();
+    }
+
+    @Override
+    public String jobType() {
+        return job.jobType();
+    }
+
+    @Override
+    public boolean enabled() {
+        return job.definition().enabled();
+    }
+
+    /**
+     * The task itself is not retried: reads and writes are retried one by one inside it, and
+     * retrying the whole task would read every page again.
+     */
+    @Override
+    public RetryPolicy retryPolicy() {
+        return RetryPolicy.noRetry();
+    }
+
+    @Override
+    public List<Task> createTasks() {
+        return List.of(new PipelineTask(job, transformer, handler, services));
+    }
+}

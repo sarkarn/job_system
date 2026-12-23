@@ -22,7 +22,7 @@ public class JobRegistrar implements SmartInitializingSingleton {
     @Override
     public void afterSingletonsInstantiated() {
         for (JobFactory factory : jobRunner.jobFactories()) {
-            jobService.registerIfMissing(factory.jobCode(), factory.jobName());
+            jobService.registerIfMissing(factory.jobCode(), factory.jobName(), factory.jobType());
         }
     }
 }

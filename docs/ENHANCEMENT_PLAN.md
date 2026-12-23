@@ -118,7 +118,7 @@ Notes on how Phase 1 was built:
 - Retry and rate limiting are our own code, not Resilience4j (see D5): `core.retry.RetryPolicy`, `core.retry.Sleeper`, `core.ratelimit.RateLimiter` and `RateLimiterRegistry`.
 - Exceptions that are not one of the three new classes are still retried by default (`job-system.task.retry-unclassified=true`), so existing tasks keep working. New code should throw the specific classes.
 - The default task backoff is now `10s,30s,60s` with 25 % jitter and a 5-minute cap, instead of a fixed 30 s. A job can set its own policy with `JobFactory.retryPolicy()`.
-- Per-job retry settings from YAML come with Phase 2. Until then a job's policy is set in code.
+- Per-job retry settings from YAML came with Phase 2 (`performance.*`).
 - `CANCELLED` is left out until cancelling exists (4.3), and `dry_run` until dry runs exist (3.6).
 - The trigger column is `trigger_source`, because `trigger` is a reserved word in SQL.
 - Times are now `Instant` / `TIMESTAMPTZ`. Existing rows were converted correctly: a run written at 14:51 local time (UTC-6) reads 20:51 UTC.
@@ -140,7 +140,19 @@ Notes on how Phase 1 was built:
 
 ---
 
-### Phase 2: Config-driven pipeline jobs
+### Phase 2: Config-driven pipeline jobs (done)
+
+Notes on how Phase 2 was built:
+- Definitions are read from `job-system.definitions.location` (env `JOB_DEFINITIONS`, default `classpath:job-definitions/`). A missing `jobs/` folder means no pipeline jobs. Every problem in every file is collected and startup fails with one message naming the file, the job and the field.
+- The definition model is Java records with checks in their constructors, read by a strict mapper (unknown keys are errors), not Bean Validation. `incremental`, `errorHandling`, `tracking`, `schedule` and `notification` are left out until the phases that use them (3.x, 4.x); writing them today is an error, so nothing is silently ignored.
+- `${name}` placeholders in definitions come from the Spring Environment. Secrets are `{secret: name}` and are read from property `secret.<name>` (env `SECRET_<NAME>`) only when a run opens a connection. Key Vault / Vault providers are not written yet.
+- Connector interfaces differ from 2.4: a connector parses its options once at load time (`parseOptions`) and opens a reader or writer per run; `read(cursor, pageSize)` has no watermark yet. `{{watermark}}` comes with 3.1.
+- The REST source uses the JDK `HttpClient`. Redirects are not followed, and next links must stay on the base URL's scheme, host and port, so credentials are never sent elsewhere. OAuth client credentials is included; tokens are cached until 30 s before expiry and a 401 renews them.
+- The Postgres pools send strings untyped (`stringtype=unspecified`), so JSON text goes into `jsonb` and ISO strings into `timestamptz` or `uuid` columns.
+- Each page read and each batch write is retried on its own (`performance.maxAttempts`, `backoffSeconds`); the task itself is not retried, so a failure never re-reads earlier pages. Only errors a connector marks retryable are retried.
+- A rejected record is counted and the run ends `PARTIAL`. A batch the database refuses still fails the run; isolating the bad row is 3.2.
+- Hooks and handlers are bean names. Cursors are kept in memory for one run; they need serializing for checkpoints (3.x).
+- Tests: WireMock was not needed; the JDK `HttpServer` serves the mock API. Postgres tests use Testcontainers and are skipped without Docker.
 
 **Goal:** a REST → Postgres job can be added with a YAML file and no Java.
 

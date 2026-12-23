@@ -1,0 +1,4 @@
+jobCode: e2e_disabled
+enabled: false
+source: {connectionRef: shop_api, path: /customers}
+destination: {connectionRef: warehouse, table: shop.customers, keyColumns: [customer_id]}

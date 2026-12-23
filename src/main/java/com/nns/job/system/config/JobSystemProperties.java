@@ -9,12 +9,20 @@ import java.util.List;
 /**
  * Settings under the {@code job-system.*} prefix.
  *
- * @param environment name recorded on every run (local, dev, uat, prod, ...)
+ * @param environment name recorded on every run, and the environments/&lt;name&gt;.yml file applied to job definitions
  */
 @ConfigurationProperties("job-system")
 public record JobSystemProperties(@DefaultValue("local") String environment,
                                   @DefaultValue TaskSettings task,
-                                  @DefaultValue PoolSettings pool) {
+                                  @DefaultValue PoolSettings pool,
+                                  @DefaultValue Definitions definitions) {
+
+    /**
+     * Where pipeline job definitions are read from: a classpath: or file: folder holding
+     * connections.yml, templates.yml, job-types.yml, jobs/*.yml and environments/&lt;env&gt;.yml.
+     */
+    public record Definitions(@DefaultValue("classpath:job-definitions/") String location) {
+    }
 
     /**
      * Default retry policy for tasks; a job can override it (JobFactory.retryPolicy()).

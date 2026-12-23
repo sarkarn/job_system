@@ -12,5 +12,5 @@ public interface JobService {
      * Adds a JOB row for this code, active and in the default group, if there isn't one.
      * An existing row is left as it is, so a job switched off in the database stays off.
      */
-    JobEntity registerIfMissing(String jobCode, String jobName);
+    JobEntity registerIfMissing(String jobCode, String jobName, String jobType);
 }

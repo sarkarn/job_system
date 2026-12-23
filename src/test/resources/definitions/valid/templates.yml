@@ -1,0 +1,4 @@
+api_to_db_defaults:
+  performance: {pageSize: 500, maxAttempts: 4, rateLimitPerMinute: 600}
+strict:
+  performance: {maxAttempts: 1}

@@ -1,0 +1,10 @@
+# A second job of the same type: no Java needed.
+jobCode: orders
+templates: [strict]
+source:
+  connectionRef: orders_api
+  path: /orders
+destination:
+  connectionRef: warehouse_pg
+  table: orders
+  keyColumns: [order_id]

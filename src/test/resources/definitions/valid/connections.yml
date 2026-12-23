@@ -1,0 +1,16 @@
+customers_api:
+  type: rest_api
+  description: Customer master API
+  config:
+    baseUrl: ${customers.api.url}
+    auth: {type: api_key, header: x-api-key, value: {secret: customers-api-key}}
+orders_api:
+  type: rest_api
+  config:
+    baseUrl: https://orders.example.com
+warehouse_pg:
+  type: postgres
+  config:
+    jdbcUrl: jdbc:postgresql://localhost:5434/warehouse
+    username: etl
+    password: {secret: warehouse-pg-password}

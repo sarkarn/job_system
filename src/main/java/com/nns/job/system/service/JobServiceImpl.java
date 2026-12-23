@@ -31,7 +31,7 @@ public class JobServiceImpl implements JobService {
 
     @Override
     @Transactional
-    public JobEntity registerIfMissing(String jobCode, String jobName) {
+    public JobEntity registerIfMissing(String jobCode, String jobName, String jobType) {
         return jobRepository.findByCode(jobCode).orElseGet(() -> {
             JobGroupEntity group = jobGroupRepository.findByCode(JobGroupEntity.DEFAULT_CODE)
                     .orElseThrow(() -> new IllegalStateException(
@@ -40,6 +40,7 @@ public class JobServiceImpl implements JobService {
             job.setJobGroupId(group.getId());
             job.setCode(jobCode);
             job.setName(jobName);
+            job.setType(jobType);
             job.setIsActive("Y");
             job.setLastModifiedBy("system");
             job.setLastModifiedDateTime(Instant.now());

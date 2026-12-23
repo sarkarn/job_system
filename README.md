@@ -37,6 +37,60 @@ To keep calls to a shared system under a limit, take a limiter from `RateLimiter
 `POST /api/jobs/{jobCode}/runs` runs the job and returns when it has finished, with the run id, status (`SUCCEEDED`, `PARTIAL` or `FAILED`) and record counts. Times are UTC.
 It returns 404 for an unknown job and 409 for an inactive one.
 
+# Pipeline jobs in YAML
+A job that copies records from a REST API (or a Postgres table) into Postgres needs no Java: add a YAML file.
+Definitions are read from `job-system.definitions.location` (env `JOB_DEFINITIONS`, default `classpath:job-definitions/`):
+
+```
+connections.yml            # named connections: type and config
+templates.yml              # reusable settings, merged under a job
+job-types.yml              # source type + destination type -> default template
+jobs/*.yml                 # one job per file
+environments/<env>.yml     # overrides of `connections` and `jobs` for one environment
+```
+
+```yaml
+# connections.yml
+customers_api:
+  type: rest_api
+  config:
+    baseUrl: ${CUSTOMERS_API_URL}
+    auth: {type: api_key, header: x-api-key, value: {secret: customers-api-key}}
+warehouse_pg:
+  type: postgres
+  config: {jdbcUrl: "jdbc:postgresql://localhost:5434/warehouse", username: etl, password: {secret: warehouse-pg-password}}
+```
+
+```yaml
+# jobs/customers.yml
+jobCode: customers
+source:
+  connectionRef: customers_api
+  path: /customers
+  recordsPath: data
+  pagination: {type: page_number, sizeParam: page_size, totalPagesPath: total_pages}
+destination:
+  connectionRef: warehouse_pg
+  table: public.customers
+  keyColumns: [customer_id]          # mode: upsert (default) or insert
+transform:
+  mapping:
+    customer_id: {path: id, transform: int}
+    email: {path: email, transform: [strip, lower, none_if_empty]}
+    city: {path: address.city, default: unknown}
+  required: [customer_id, email]
+performance: {pageSize: 500, maxAttempts: 4, backoffSeconds: [1, 2, 4], rateLimitPerMinute: 600}
+```
+
+- Settings are merged in this order, later wins: job type's default template (or the job's `templates`), the job file, then `environments/<job-system.environment>.yml`.
+- `${name}` is filled from Spring properties or environment variables. `{secret: name}` is read from property `secret.<name>` or env `SECRET_<NAME>` (`customers-api-key` -> `SECRET_CUSTOMERS_API_KEY`) when a run starts.
+- Connectors: `rest_api` source (pagination `none`, `page_number`, `next_link`; auth `none`, `api_key`, `bearer`, `basic`, `oauth2_client_credentials`), `postgres` source (keyset paging on `keyColumn`) and `postgres` destination.
+- Transforms: `strip, lower, upper, none_if_empty, string, int, decimal, bool, json, timestamp`.
+- A record missing a `required` column is counted as failed and the run ends `PARTIAL`.
+- For logic that config can't express, set `transform.hook` to the name of a `RecordHook` bean (per record; return `null` to skip it), or `handler` to the name of a bean extending `GenericHandler` (override `extract`, `transform` or `load`).
+- Mistakes in any definition stop the application at startup, with a message per problem naming the file, job and field.
+- `./gradlew test` runs the Postgres tests with Testcontainers when Docker is available and skips them otherwise.
+
 
 
 # License
