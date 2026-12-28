@@ -5,6 +5,7 @@ import com.nns.job.system.connector.ConnectorRegistry;
 import com.nns.job.system.core.JobCatalog;
 import com.nns.job.system.core.JobFactory;
 import com.nns.job.system.core.RunListener;
+import com.nns.job.system.core.breaker.CircuitBreakers;
 import com.nns.job.system.core.ratelimit.RateLimiterRegistry;
 import com.nns.job.system.core.retry.Sleeper;
 import com.nns.job.system.definition.DefinitionException;
@@ -32,7 +33,7 @@ public class PipelineJobCatalog implements JobCatalog {
 
     private static final GenericHandler DEFAULT_HANDLER = new GenericHandler();
 
-    private final List<JobFactory> factories;
+    private volatile List<JobFactory> factories;
     private final ResourcePatternResolver resources;
     private final Environment environment;
     private final JobSystemProperties properties;
@@ -51,7 +52,8 @@ public class PipelineJobCatalog implements JobCatalog {
                               RateLimiterRegistry rateLimiters,
                               Sleeper sleeper,
                               PipelineTracker tracker,
-                              ObjectProvider<RunListener> listeners) {
+                              ObjectProvider<RunListener> listeners,
+                              CircuitBreakers breakers) {
         this.resources = resources;
         this.environment = environment;
         this.properties = properties;
@@ -66,14 +68,36 @@ public class PipelineJobCatalog implements JobCatalog {
                     } catch (RuntimeException ignored) {
                         // a listener never changes the run
                     }
-                }));
+                }), breakers);
 
+        this.factories = List.copyOf(load());
+    }
+
+    /**
+     * Reads and checks the definitions again. Connection pools are not touched: they are opened by
+     * runs, and a changed connection gets a new pool on its next run.
+     *
+     * @throws DefinitionException listing every problem; the jobs in use are unchanged
+     */
+    @Override
+    public synchronized Collection<JobFactory> load() {
         List<String> problems = new ArrayList<>();
-        List<JobFactory> built = build(problems);
+        List<JobFactory> built;
+        try {
+            built = build(problems);
+        } catch (DefinitionException ex) {
+            problems.addAll(0, ex.problems());
+            built = List.of();
+        }
         if (!problems.isEmpty()) {
             throw new DefinitionException(problems);
         }
-        this.factories = List.copyOf(built);
+        return List.copyOf(built);
+    }
+
+    @Override
+    public void replace(Collection<JobFactory> jobs) {
+        this.factories = List.copyOf(jobs);
     }
 
     /**

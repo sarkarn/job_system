@@ -142,11 +142,11 @@ final class Transforms {
         return ConfigMapper.mapper().writeValueAsString(value);
     }
 
+    /**
+     * Describes the value by its kind and size, never its content: the message goes to logs, the
+     * write log and notification emails, and the value may be personal data.
+     */
     private static IllegalArgumentException cannot(Object value, String type) {
-        String shown = String.valueOf(value);
-        if (shown.length() > 50) {
-            shown = shown.substring(0, 50) + "...";
-        }
-        return new IllegalArgumentException("cannot convert '" + shown + "' to " + type);
+        return new IllegalArgumentException("cannot convert " + com.nns.job.system.util.Values.describe(value) + " to " + type);
     }
 }

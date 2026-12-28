@@ -162,6 +162,20 @@ class PipelineTaskTest {
         public void checkpoint(JobTaskInstance task, String checkpoint, long read, long loaded, long failed, int pages) {
             checkpoints.add(checkpoint);
         }
+
+        /** Write-log "ids" are positions in {@link #log}, from 1. */
+        @Override
+        public List<ReplayReader.LoggedRecord> failedRecords(Long runId, long afterId, int limit) {
+            List<ReplayReader.LoggedRecord> found = new ArrayList<>();
+            for (int i = (int) afterId; i < log.size() && found.size() < limit; i++) {
+                WriteLogEntry entry = log.get(i);
+                if (runId.equals(entry.jobInstanceId()) && entry.status() == Status.FAILED
+                        && entry.scope() == Scope.RECORD && entry.payload() != null) {
+                    found.add(new ReplayReader.LoggedRecord(i + 1, entry.payload()));
+                }
+            }
+            return found;
+        }
     }
 
     /** What a test job looks like; tests change the fields they need. */
@@ -294,6 +308,34 @@ class PipelineTaskTest {
         spec.tracking = new Tracking("none", false);
         spec.run(new FakeSource(List.of(List.of(rec(1, "Ann")))), new FakeDestination());
         assertThat(tracker.log).isEmpty();
+    }
+
+    @Test
+    void aReplay_processesTheLoggedFailedRecordsAgain_withoutReadingTheSource_orMovingTheWatermark() throws Exception {
+        FakeDestination destination = new FakeDestination();
+        destination.refuse = row -> "Bad".equals(row.get("name")) ? "check constraint (SQLState 23514)" : null;
+        Spec spec = new Spec();
+        spec.transform = new TransformDefinition(null, List.of("name"), null, null);
+        spec.tracking = new Tracking("none", true);
+        spec.incremental = updatedAt();
+        spec.run(new FakeSource(List.of(List.of(rec(1, "Ann", "2026-03-01T00:00:00Z"), rec(2, null, "2026-03-02T00:00:00Z"),
+                rec(3, "Bad", "2026-03-03T00:00:00Z")))), destination);
+        assertThat(tracker.log).hasSize(2);
+
+        // The cause is fixed in the destination; the record that failed the transform still fails.
+        destination.refuse = row -> null;
+        destination.batches.clear();
+        FakeSource source = new FakeSource(List.of());
+        spec.options = RunOptions.replay(7L);
+        JobTaskResult replay = spec.run(source, destination);
+
+        assertThat(source.openedWith).isNull();
+        assertThat(replay.getRecordsRead()).isEqualTo(2);
+        assertThat(replay.getRecordsLoaded()).isEqualTo(1);
+        assertThat(replay.getRecordsFailed()).isEqualTo(1);
+        assertThat(replay.getWatermark()).isNull();
+        assertThat(destination.batches).singleElement().satisfies(batch ->
+                assertThat(batch).singleElement().satisfies(row -> assertThat(row).containsEntry("id", 3).containsEntry("name", "Bad")));
     }
 
     // ------------------------------------------------------------------ retries and limits

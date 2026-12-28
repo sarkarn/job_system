@@ -244,11 +244,11 @@ Notes on how Phase 3 was built:
 
 Notes on how Phase 4 was built:
 - A run is recorded and its job claimed on the caller's thread, then it runs on a bounded run pool (`job-system.runs.*`); past the queue a start is refused with 503 and the run is recorded `FAILED`. `JobRunner.run(...)` still waits for the run, for code and tests.
-- The claim (`JOB.running_instance_id`) is set in the transaction that inserts the run and cleared in the one that saves its end, so a claim never outlives its run except after a crash; the sweeper then clears it. The run is registered in memory before it commits, so a committed `RUNNING` run that this application does not know about is abandoned. That holds on one node only (see Phase 5).
+- The claim (`JOB.running_instance_id`) is set in the transaction that inserts the run and cleared in the one that saves its end, so a claim never outlives its run except after a crash; the sweeper then clears it. The run is registered in memory before it commits, so a committed `RUNNING` run that this application does not know about is abandoned. That held on one node only; since 5.4 a run is abandoned when its node stops stamping it.
 - Cancel is new status `CANCELLED`: `POST /api/runs/{id}/cancel`, a run over `job-system.runs.max-duration`, or shutdown. It interrupts the run's threads and waits up to 30 s for tasks to record their end. A cancelled run keeps its checkpoint and can be resumed; it never moves the watermark.
 - Security uses API keys (`X-API-Key`, `JOB_API_KEYS`), not OAuth2. Without keys the API is open in `local` only; elsewhere startup fails. There was no H2 console to turn off: H2 is a test dependency only.
 - `GET /api/jobs/{code}` masks headers, `auth` fields other than type/tokenUrl/scope/clientId/username, keys that look like credentials, and URL passwords. Secret values were never in the definitions; references are shown as written.
-- `validate` re-reads the definitions from disk as a restart would; it does not reload them (Phase 5).
+- `validate` re-reads the definitions from disk as a restart would; it does not reload them (`POST /api/definitions/reload` does, since 5.1).
 - The notification CSV has no payloads, only record keys and errors, because email leaves the system. Dry runs never notify.
 - Review fixes: task and run ends are saved with the interrupt flag cleared, so a late cancel cannot break the save; the run pools `@DependsOn` the database beans so they stop first on shutdown; SMTP timeouts are set because emails are sent on the run's thread; credential-like query parameters in URLs are masked; `RunSummary` keeps its Phase 3 fields (only `cancelRequested` and `tasks` are left out when empty).
 - Abandoned runs are closed with a conditional update (`WHERE status = 'RUNNING'`), so a run that finishes during a sweep keeps its real status.
@@ -274,17 +274,21 @@ Notes on how Phase 4 was built:
 
 ---
 
-### Phase 5: Later
+### Phase 5: Extensions (done, except the UI and SFTP)
 
-These items are useful but not needed to have a working platform. Pick them up as needed.
+Done, in this order:
 
-- Replay failed records from `JOB_WRITE_LOG` (needs `logPayloads: true`).
-- A circuit breaker for each source connection (Resilience4j).
-- More connectors: CSV, Excel or SFTP file sources (`commons-csv` and `poi` are already dependencies), and a REST destination.
-- A snapshot of the definition used by each run, stored on `JOB_INSTANCE`, so it can be audited.
-- Reloading definitions without a restart (a watched folder or an admin endpoint).
+- **5.1 Definition snapshots and reload.** Each run records the SHA-256 of its masked, canonical definition (`JOB_INSTANCE.definition_hash`); the definition itself is stored once in `JOB_DEFINITION` and shown by `GET /api/runs/{id}/definition`. Retention deletes definitions no run uses. `POST /api/definitions/reload` loads every catalog first and swaps them in only if all are valid (422 with every problem otherwise); runs in progress keep their definition and the scheduler registers again.
+- **5.2 Replay.** `POST /api/runs/{id}/replay` reads the run's failed records from `JOB_WRITE_LOG` (needs `logPayloads: true`) instead of the source, and processes them with the job's current transform and destination. A replay never moves the watermark and cannot be resumed (`JOB_INSTANCE.replay_of_id`).
+- **5.3 Connectors.** A `file` source (CSV streamed with commons-csv; Excel with POI, read into memory and limited by `maxFileSizeMb`), one folder per connection, files in name order, progress saved as file and row. A `rest_api` destination, one request per row or per page; 4xx answers fail the row, 401/403/405 fail the run, 408/429/5xx are retried. SFTP was left out.
+- **5.4 Several nodes and circuit breakers.** Runs record their node (`node_id`) and are stamped every heartbeat interval (`heartbeat_at`); a run is abandoned when its node stopped stamping it, so nodes no longer close each other's runs. A cancel for another node's run is left in `cancel_requested` and picked up with that node's next heartbeat. ShedLock (`SHEDLOCK`, database time) makes one node fire each schedule slot (lock kept 30s) and run the sweep and clean-up. A Resilience4j circuit breaker per source connection wraps page reads; only transient errors count; an open breaker fails reads with a `RetryableException` whose `retryAfter` is the breaker's wait.
+- Error messages about record data name the type and length of a value, never the value (`Values.describe`).
+
+Still open:
+
 - A small UI for listing jobs and runs, viewing failures and starting runs.
-- Running several nodes: ShedLock, or a queue between the API and the workers.
+- SFTP file sources.
+- A queue between the API and the workers, if runs ever need to move between nodes.
 
 ---
 
@@ -310,6 +314,10 @@ JOB_INSTANCE         + trigger, environment, records_read, records_loaded, recor
 JOB_TASK_INSTANCE    + attempts, cursor, page_no, records_*                          (V2/V3)
 JOB_WRITE_LOG        new                                                             (V3)
 JOB_GROUP            new (data.sql already references job_group_id)                  (V1)
+JOB_INSTANCE         + definition_hash, replay_of_id, node_id, heartbeat_at,
+                       cancel_requested                                              (V5)
+JOB_DEFINITION       new                                                             (V5)
+SHEDLOCK             new                                                             (V5)
 ```
 
 ---
@@ -321,7 +329,7 @@ JOB_GROUP            new (data.sql already references job_group_id)             
 | The jump from Boot 2.2 to 3.x touches every entity (`javax` → `jakarta`) | Do it first in Phase 0, while there is very little code. |
 | Resuming runs (3.4) is the hardest part to get right | Idempotent upserts (3.2) come first, so resuming from a cursor slightly too early is harmless. Ship 3.4 in two steps if needed: first restart from the last saved cursor by hand (an admin endpoint), then resume automatically. |
 | Which source and destination kinds come first? | Default is REST → Postgres, as in the proof of concept. The README also mentions file processing, so a CSV source can move up from Phase 5. |
-| Deploying on one node or several | Plan for one node; 4.2 and ShedLock make several nodes possible later. |
+| Deploying on one node or several | Several nodes share the database since 5.4: heartbeats, cancel requests and ShedLock. Each node needs its own `job-system.runs.node-id`. |
 | Definitions in files or in the database | Files (D4). The loader sits behind an interface, so a database-backed loader can be added later. |
 
 ---

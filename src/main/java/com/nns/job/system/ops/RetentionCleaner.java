@@ -25,7 +25,8 @@ import java.util.Map;
  *   <li>each job's latest run, and its latest run that is not a dry run (what resume and the API look at);</li>
  *   <li>each job's latest run that set a watermark (where its next incremental run starts).</li>
  * </ul>
- * A newer run that was resumed from a deleted run keeps its row; its link is cleared.
+ * A newer run that was resumed from a deleted run keeps its row; its link is cleared. Stored
+ * definitions that no run uses any more are deleted too.
  */
 @Slf4j
 @Component
@@ -50,13 +51,15 @@ public class RetentionCleaner {
     private final TransactionTemplate transactions;
     private final TaskScheduler scheduler;
     private final JobSystemProperties.Retention settings;
+    private final ClusterLocks locks;
 
     public RetentionCleaner(NamedParameterJdbcTemplate jdbc, TransactionTemplate transactions,
-                            TaskScheduler scheduler, JobSystemProperties properties) {
+                            TaskScheduler scheduler, JobSystemProperties properties, ClusterLocks locks) {
         this.jdbc = jdbc;
         this.transactions = transactions;
         this.scheduler = scheduler;
         this.settings = properties.retention();
+        this.locks = locks;
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -67,7 +70,9 @@ public class RetentionCleaner {
         }
         scheduler.schedule(() -> {
             try {
-                deleteOlderThan(Instant.now().minus(settings.keep()));
+                // One node cleans up; the lock outlives the work a little, so a node a few seconds behind skips it.
+                locks.runExclusively("retention", java.time.Duration.ofHours(1), java.time.Duration.ofMinutes(1),
+                        () -> deleteOlderThan(Instant.now().minus(settings.keep())));
             } catch (RuntimeException ex) {
                 log.error("Retention clean-up failed", ex);
             }
@@ -90,6 +95,8 @@ public class RetentionCleaner {
             }
         }
         if (deleted > 0) {
+            jdbc.update("DELETE FROM job_definition d WHERE NOT EXISTS"
+                    + " (SELECT 1 FROM job_instance ji WHERE ji.definition_hash = d.hash)", Map.of());
             log.info("Retention: deleted {} run(s) that ended before {}", deleted, cutoff);
         }
         return deleted;
@@ -100,6 +107,7 @@ public class RetentionCleaner {
         jdbc.update("DELETE FROM job_write_log WHERE job_instance_id IN (:ids)", params);
         jdbc.update("DELETE FROM job_task_instance WHERE job_instance_id IN (:ids)", params);
         jdbc.update("UPDATE job_instance SET resumed_from_id = NULL WHERE resumed_from_id IN (:ids)", params);
+        jdbc.update("UPDATE job_instance SET replay_of_id = NULL WHERE replay_of_id IN (:ids)", params);
         jdbc.update("DELETE FROM job_instance WHERE id IN (:ids)", params);
     }
 }

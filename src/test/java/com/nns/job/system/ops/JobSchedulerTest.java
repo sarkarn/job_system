@@ -72,7 +72,8 @@ class JobSchedulerTest {
                 new JobSystemProperties.Retention(Duration.ofDays(90), "-"),
                 new JobSystemProperties.Security(List.of()),
                 new JobSystemProperties.Notification("job-system@localhost"),
-                new JobSystemProperties.Scheduling(true));
+                new JobSystemProperties.Scheduling(true),
+                new JobSystemProperties.CircuitBreakerSettings(true, 50, 10, 20, Duration.ofSeconds(60)));
     }
 
     @Test

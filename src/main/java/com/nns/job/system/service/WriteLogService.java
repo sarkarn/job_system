@@ -38,6 +38,13 @@ public class WriteLogService {
                 runId, limit);
     }
 
+    /** How many of the run's failed records were logged with their source record, so they can be replayed. */
+    public long replayableCount(Long runId) {
+        Long count = jdbc.queryForObject("SELECT COUNT(*) FROM job_write_log WHERE job_instance_id = ?"
+                + " AND status = 'FAILED' AND scope = 'RECORD' AND payload IS NOT NULL", Long.class, runId);
+        return count == null ? 0 : count;
+    }
+
     public long failureCount(Long runId) {
         Long count = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM job_write_log WHERE job_instance_id = ? AND status = 'FAILED'", Long.class, runId);

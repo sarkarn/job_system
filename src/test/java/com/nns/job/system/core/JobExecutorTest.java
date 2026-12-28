@@ -658,7 +658,21 @@ class JobExecutorTest {
         }
 
         @Override
-        public boolean failIfRunning(Long runId, String reason) {
+        public boolean failIfAbandoned(Long runId, String reason, String thisNode, java.time.Duration heartbeatTimeout) {
+            return false;
+        }
+
+        @Override
+        public void heartbeat(java.util.Collection<Long> runIds) {
+        }
+
+        @Override
+        public java.util.Map<Long, String> cancelRequests(java.util.Collection<Long> runIds) {
+            return java.util.Map.of();
+        }
+
+        @Override
+        public boolean requestCancel(Long runId, String reason) {
             return false;
         }
 

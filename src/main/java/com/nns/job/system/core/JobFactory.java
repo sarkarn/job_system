@@ -83,6 +83,9 @@ public interface JobFactory {
         if (options.watermark() != null) {
             throw new InvalidRunRequestException("Job '" + jobCode() + "' is not incremental; it takes no watermark");
         }
+        if (options.replayOf() != null) {
+            throw new InvalidRunRequestException("Job '" + jobCode() + "' does not support replaying failed records");
+        }
         if (options.resumeFrom() != null) {
             throw new InvalidRunRequestException("Job '" + jobCode() + "' cannot resume a run");
         }

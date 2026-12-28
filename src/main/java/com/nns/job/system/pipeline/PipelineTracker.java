@@ -14,6 +14,14 @@ public interface PipelineTracker {
     void logWrites(List<WriteLogEntry> entries);
 
     /**
+     * The run's failed records that were logged with their data, after write-log row {@code afterId},
+     * oldest first: what a replay processes again.
+     */
+    default List<ReplayReader.LoggedRecord> failedRecords(Long runId, long afterId, int limit) {
+        throw new UnsupportedOperationException("This tracker cannot replay records");
+    }
+
+    /**
      * Saves the run's progress on its task instance: the checkpoint and the counters so far.
      *
      * @param task the task instance; {@code null} when the task runs outside the job executor (tests)
@@ -30,6 +38,11 @@ public interface PipelineTracker {
 
             @Override
             public void logWrites(List<WriteLogEntry> entries) {
+            }
+
+            @Override
+            public List<ReplayReader.LoggedRecord> failedRecords(Long runId, long afterId, int limit) {
+                return inner.failedRecords(runId, afterId, limit);
             }
 
             @Override

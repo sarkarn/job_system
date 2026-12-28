@@ -9,8 +9,14 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.LongConsumer;
 
@@ -36,6 +42,7 @@ public class JobInstanceServiceImpl implements JobInstanceService {
         if (claimed == 0) {
             throw new JobAlreadyRunningException(jobCode, runningRunId(run.getJobId()).orElse(null));
         }
+        jdbc.update("UPDATE job_instance SET heartbeat_at = CURRENT_TIMESTAMP WHERE id = ?", saved.getId());
         onCreated.accept(saved.getId());
         return run;
     }
@@ -87,8 +94,12 @@ public class JobInstanceServiceImpl implements JobInstanceService {
 
     @Override
     @Transactional
-    public boolean failIfRunning(Long runId, String reason) {
-        int updated = jdbc.update("UPDATE job_instance SET status = 'FAILED' WHERE id = ? AND status = 'RUNNING'", runId);
+    public boolean failIfAbandoned(Long runId, String reason, String thisNode, Duration heartbeatTimeout) {
+        // Database time on both sides, so clocks that differ between nodes do not matter.
+        OffsetDateTime dbNow = jdbc.queryForObject("SELECT CURRENT_TIMESTAMP", OffsetDateTime.class);
+        int updated = jdbc.update("UPDATE job_instance SET status = 'FAILED' WHERE id = ? AND status = 'RUNNING'"
+                        + " AND (node_id IS NULL OR node_id = ? OR heartbeat_at IS NULL OR heartbeat_at < ?)",
+                runId, thisNode, dbNow.minus(heartbeatTimeout));
         if (updated == 0) {
             return false;
         }
@@ -101,6 +112,38 @@ public class JobInstanceServiceImpl implements JobInstanceService {
         jobInstanceRepository.save(run);
         releaseJob(run.getJobId(), runId);
         return true;
+    }
+
+    @Override
+    public void heartbeat(Collection<Long> runIds) {
+        if (!runIds.isEmpty()) {
+            jdbc.update("UPDATE job_instance SET heartbeat_at = CURRENT_TIMESTAMP WHERE status = 'RUNNING' AND id IN ("
+                    + placeholders(runIds) + ")", runIds.toArray());
+        }
+    }
+
+    @Override
+    public Map<Long, String> cancelRequests(Collection<Long> runIds) {
+        Map<Long, String> requests = new HashMap<>();
+        if (!runIds.isEmpty()) {
+            jdbc.query("SELECT id, cancel_requested FROM job_instance WHERE cancel_requested IS NOT NULL AND id IN ("
+                            + placeholders(runIds) + ")",
+                    row -> {
+                        requests.put(row.getLong(1), row.getString(2));
+                    }, runIds.toArray());
+        }
+        return requests;
+    }
+
+    @Override
+    public boolean requestCancel(Long runId, String reason) {
+        String stored = reason.length() > 500 ? reason.substring(0, 500) : reason;
+        return jdbc.update("UPDATE job_instance SET cancel_requested = ? WHERE id = ? AND status = 'RUNNING'",
+                stored, runId) == 1;
+    }
+
+    private static String placeholders(Collection<?> values) {
+        return String.join(",", Collections.nCopies(values.size(), "?"));
     }
 
     @Override

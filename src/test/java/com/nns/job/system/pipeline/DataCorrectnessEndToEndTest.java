@@ -45,6 +45,7 @@ import jakarta.mail.internet.MimeMultipart;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -130,13 +131,14 @@ class DataCorrectnessEndToEndTest {
     @BeforeAll
     static void tables() throws Exception {
         sql("CREATE SCHEMA crm", "CREATE SCHEMA dw");
-        for (String name : List.of("contacts_a", "contacts_dirty", "contacts_r", "contacts_d", "contacts_x")) {
+        for (String name : List.of("contacts_a", "contacts_dirty", "contacts_r", "contacts_d", "contacts_x", "contacts_rp")) {
             sql("CREATE TABLE crm." + name + " (id BIGINT PRIMARY KEY, email TEXT, updated_at TIMESTAMPTZ)",
                     "INSERT INTO crm." + name + " SELECT n, 'user' || n || '@example.com',"
                             + " TIMESTAMPTZ '2026-01-01T00:00:00Z' + n * INTERVAL '1 minute' FROM generate_series(1, 500) n");
         }
         sql("UPDATE crm.contacts_dirty SET email = 'not-an-email' WHERE id = 250");
-        for (String name : List.of("contacts_a", "contacts_checked", "contacts_resumed", "contacts_dry", "contacts_abandoned")) {
+        sql("UPDATE crm.contacts_rp SET email = 'not-an-email' WHERE id = 250");
+        for (String name : List.of("contacts_a", "contacts_checked", "contacts_resumed", "contacts_dry", "contacts_abandoned", "contacts_replay")) {
             sql("CREATE TABLE dw." + name + " (id BIGINT PRIMARY KEY, email TEXT CHECK (email LIKE '%@%'),"
                     + " updated_at TIMESTAMPTZ)");
         }
@@ -165,6 +167,17 @@ class DataCorrectnessEndToEndTest {
             request.contentType(MediaType.APPLICATION_JSON).content(body);
         }
         return ApiRuns.finished(mockMvc, request);
+    }
+
+    /** Emails with this subject; other tests run this job too. */
+    private List<MimeMessage> mailsAbout(String subject) {
+        return mailSender.sent.stream().filter(mail -> {
+            try {
+                return subject.equals(mail.getSubject());
+            } catch (jakarta.mail.MessagingException ex) {
+                throw new IllegalStateException(ex);
+            }
+        }).toList();
     }
 
     private static long runId(ResultActions result) throws Exception {
@@ -211,12 +224,14 @@ class DataCorrectnessEndToEndTest {
                 + " AND scope = 'BATCH' AND status = 'SUCCEEDED'", Long.class, runId)).isEqualTo(499);
 
         // One email to the job's owners, with the failed row attached as CSV (keys and errors, no data).
+        String subject = "[test] Contacts check: run " + runId + " PARTIAL";
         long deadline = System.nanoTime() + 5_000_000_000L;
-        while (mailSender.sent.isEmpty() && System.nanoTime() < deadline) {
+        while (mailsAbout(subject).isEmpty() && System.nanoTime() < deadline) {
             Thread.sleep(20);
         }
-        assertThat(mailSender.sent).hasSize(1);
-        MimeMessage mail = mailSender.sent.getFirst();
+        Thread.sleep(200); // a second email would have arrived by now
+        assertThat(mailsAbout(subject)).hasSize(1);
+        MimeMessage mail = mailsAbout(subject).getFirst();
         assertThat(mail.getAllRecipients()).extracting(Object::toString).containsExactly("data-owners@example.com");
         assertThat(mail.getSubject()).isEqualTo("[test] Contacts check: run " + runId + " PARTIAL");
         MimeMultipart parts = (MimeMultipart) mail.getContent();
@@ -308,5 +323,40 @@ class DataCorrectnessEndToEndTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.detail").value("Job 'TestJob' does not support dry runs"));
         mockMvc.perform(post("/api/runs/{id}/resume", 999_999)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void failedRecords_canBeReplayed_onceTheCauseIsFixed() throws Exception {
+        long runId = runId(run("e3_replay", null)
+                .andExpect(jsonPath("$.status").value("PARTIAL"))
+                .andExpect(jsonPath("$.recordsFailed").value(1)));
+        assertThat(count("dw.contacts_replay")).isEqualTo(499);
+
+        // The run's definition is stored for audit.
+        mockMvc.perform(get("/api/runs/{id}/definition", runId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.definition.jobCode").value("e3_replay"))
+                .andExpect(jsonPath("$.definition.tracking.logPayloads").value(true));
+
+        // Replayed before the cause is fixed, the record fails again.
+        ApiRuns.finished(mockMvc, post("/api/runs/{id}/replay", runId))
+                .andExpect(jsonPath("$.status").value("PARTIAL"))
+                .andExpect(jsonPath("$.trigger").value("REPLAY"))
+                .andExpect(jsonPath("$.replayOfRunId").value(runId))
+                .andExpect(jsonPath("$.recordsRead").value(1))
+                .andExpect(jsonPath("$.recordsFailed").value(1))
+                .andExpect(jsonPath("$.newWatermark").doesNotExist());
+
+        sql("ALTER TABLE dw.contacts_replay DROP CONSTRAINT contacts_replay_email_check");
+        ApiRuns.finished(mockMvc, post("/api/runs/{id}/replay", runId))
+                .andExpect(jsonPath("$.status").value("SUCCEEDED"))
+                .andExpect(jsonPath("$.recordsLoaded").value(1));
+        assertThat(count("dw.contacts_replay")).isEqualTo(500);
+
+        // A replay can't be resumed, and a run without logged data can't be replayed.
+        long dirty = runId(run("e3_dirty", null));
+        mockMvc.perform(post("/api/runs/{id}/replay", dirty))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail", org.hamcrest.Matchers.containsString("tracking.logPayloads")));
     }
 }

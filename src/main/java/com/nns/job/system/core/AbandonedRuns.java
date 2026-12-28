@@ -1,5 +1,6 @@
 package com.nns.job.system.core;
 
+import com.nns.job.system.config.JobSystemProperties;
 import com.nns.job.system.db.entity.JobInstance;
 import com.nns.job.system.db.entity.JobTaskInstance;
 import com.nns.job.system.service.JobInstanceService;
@@ -7,12 +8,14 @@ import com.nns.job.system.service.JobTaskInstanceService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.time.Instant;
 
 /**
- * Closes runs that are marked RUNNING but are not running in this application: the application
- * was stopped or crashed while they ran. This deployment runs on one node, so such a run will
- * never finish by itself.
+ * Closes runs that are marked RUNNING but that no application node runs any more: the node was
+ * stopped or crashed while they ran, so they will never finish by themselves. A run is abandoned
+ * if this node started it but no longer runs it, or if its node has not stamped its heartbeat for
+ * {@code job-system.runs.heartbeat-timeout}.
  */
 @Slf4j
 @Component
@@ -23,30 +26,35 @@ public class AbandonedRuns {
     private final ActiveRuns activeRuns;
     private final JobInstanceService runs;
     private final JobTaskInstanceService tasks;
+    private final Duration heartbeatTimeout;
 
-    public AbandonedRuns(ActiveRuns activeRuns, JobInstanceService runs, JobTaskInstanceService tasks) {
+    public AbandonedRuns(ActiveRuns activeRuns, JobInstanceService runs, JobTaskInstanceService tasks,
+                         JobSystemProperties properties) {
         this.activeRuns = activeRuns;
         this.runs = runs;
         this.tasks = tasks;
+        this.heartbeatTimeout = properties.runs().heartbeatTimeout();
     }
 
     /**
-     * Whether the run is marked RUNNING but nothing in this application is running it. A run is
-     * in {@link ActiveRuns} before its row commits and until its end commits, so a RUNNING row read
-     * before this check is either active or abandoned.
+     * Whether the run is marked RUNNING and this node is not running it: it may be abandoned, or
+     * may be running on another node; {@link #close} tells which. A run is in {@link ActiveRuns}
+     * before its row commits and until its end commits, so a RUNNING row of this node read before
+     * this check is either active or abandoned.
      */
-    public boolean isAbandoned(JobInstance run) {
+    public boolean mayBeAbandoned(JobInstance run) {
         return run.getStatus() == RunStatus.RUNNING && !activeRuns.contains(run.getId());
     }
 
     /**
-     * Marks an abandoned run, and its running tasks, FAILED and releases its job. Changes nothing
-     * if the run ended in the meantime.
+     * Marks the run, and its running tasks, FAILED and releases its job if it is abandoned.
+     * Changes nothing if the run ended in the meantime or is alive on another node.
      *
      * @return whether the run was closed
      */
     public boolean close(JobInstance run) {
-        if (!runs.failIfRunning(run.getId(), REASON)) {
+        if (activeRuns.contains(run.getId())
+                || !runs.failIfAbandoned(run.getId(), REASON, activeRuns.nodeId(), heartbeatTimeout)) {
             return false;
         }
         Instant now = Instant.now();
@@ -61,7 +69,7 @@ public class AbandonedRuns {
         }
         run.setStatus(RunStatus.FAILED);
         run.setFailureReason(REASON);
-        log.warn("Run {} (job id {}) was abandoned; marked FAILED", run.getId(), run.getJobId());
+        log.warn("Run {} (job id {}, node {}) was abandoned; marked FAILED", run.getId(), run.getJobId(), run.getNodeId());
         return true;
     }
 }

@@ -1,6 +1,7 @@
 package com.nns.job.system.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 import java.time.Duration;
@@ -20,7 +21,8 @@ public record JobSystemProperties(@DefaultValue("local") String environment,
                                   @DefaultValue Retention retention,
                                   @DefaultValue Security security,
                                   @DefaultValue Notification notification,
-                                  @DefaultValue Scheduling scheduling) {
+                                  @DefaultValue Scheduling scheduling,
+                                  @DefaultValue CircuitBreakerSettings circuitBreaker) {
 
     /**
      * How runs are started and watched.
@@ -29,11 +31,31 @@ public record JobSystemProperties(@DefaultValue("local") String environment,
      * @param queueCapacity how many starts can wait; past this a start is refused (503)
      * @param sweepInterval how often to look for abandoned runs and runs over {@code maxDuration}
      * @param maxDuration   a run still going after this long is cancelled
+     * @param nodeId        names this application process on its runs; must differ between nodes.
+     *                      Blank means host name and server port
+     * @param heartbeatInterval how often a node stamps its runs as alive and picks up cancel requests
+     * @param heartbeatTimeout  a RUNNING run not stamped for this long belongs to a node that stopped
      */
     public record RunSettings(@DefaultValue("4") int maxConcurrent,
                               @DefaultValue("100") int queueCapacity,
                               @DefaultValue("1m") Duration sweepInterval,
-                              @DefaultValue("6h") Duration maxDuration) {
+                              @DefaultValue("6h") Duration maxDuration,
+                              @DefaultValue("") String nodeId,
+                              @DefaultValue("10s") Duration heartbeatInterval,
+                              @DefaultValue("2m") Duration heartbeatTimeout) {
+
+        @ConstructorBinding
+        public RunSettings {
+            if (heartbeatTimeout.compareTo(heartbeatInterval.multipliedBy(3)) < 0) {
+                throw new IllegalArgumentException("job-system.runs.heartbeat-timeout must be at least three"
+                        + " heartbeat intervals, so a busy node is not taken for a stopped one");
+            }
+        }
+
+        /** For tests and code that only care about the first settings. */
+        public RunSettings(int maxConcurrent, int queueCapacity, Duration sweepInterval, Duration maxDuration) {
+            this(maxConcurrent, queueCapacity, sweepInterval, maxDuration, "", Duration.ofSeconds(10), Duration.ofMinutes(2));
+        }
     }
 
     /**
@@ -57,6 +79,22 @@ public record JobSystemProperties(@DefaultValue("local") String environment,
 
     /** @param from sender address of notification emails (env JOB_MAIL_FROM) */
     public record Notification(@DefaultValue("job-system@localhost") String from) {
+    }
+
+    /**
+     * The circuit breaker of each source connection: once enough page reads fail, reads from that
+     * connection fail at once, for every job, until {@code waitInOpenState} has passed. A connection
+     * can override these in connections.yml ({@code circuitBreaker: {...}}).
+     *
+     * @param failureRateThreshold percentage of failed reads that opens the breaker
+     * @param minimumCalls         reads needed before the rate counts
+     * @param slidingWindowSize    how many recent reads the rate is taken over
+     */
+    public record CircuitBreakerSettings(@DefaultValue("true") boolean enabled,
+                                         @DefaultValue("50") int failureRateThreshold,
+                                         @DefaultValue("10") int minimumCalls,
+                                         @DefaultValue("20") int slidingWindowSize,
+                                         @DefaultValue("60s") Duration waitInOpenState) {
     }
 
     /** @param enabled whether jobs with a schedule are started by cron */

@@ -4,7 +4,10 @@ import com.nns.job.system.core.RunStatus;
 import com.nns.job.system.core.error.JobAlreadyRunningException;
 import com.nns.job.system.db.entity.JobInstance;
 
+import java.time.Duration;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.LongConsumer;
 
@@ -40,11 +43,27 @@ public interface JobInstanceService {
     Optional<Long> runningRunId(Long jobId);
 
     /**
-     * Marks the run FAILED with this reason and releases its job, but only if it is still RUNNING.
+     * Marks the run FAILED with this reason and releases its job, but only if it is RUNNING and
+     * no live node runs it: it was started by {@code thisNode} (which no longer runs it), or its
+     * node has not stamped it for {@code heartbeatTimeout} of database time.
      *
-     * @return false if the run had already ended (it finished while the caller looked at it)
+     * @return false if the run had ended, or is still alive on another node
      */
-    boolean failIfRunning(Long runId, String reason);
+    boolean failIfAbandoned(Long runId, String reason, String thisNode, Duration heartbeatTimeout);
+
+    /** Stamps these runs, those still RUNNING, as alive now (database time). */
+    void heartbeat(Collection<Long> runIds);
+
+    /** The cancel requests left for these runs by other nodes: run id to reason. */
+    Map<Long, String> cancelRequests(Collection<Long> runIds);
+
+    /**
+     * Leaves a cancel request for a run that another node runs; that node picks it up with its
+     * next heartbeat.
+     *
+     * @return false if the run is not RUNNING
+     */
+    boolean requestCancel(Long runId, String reason);
 
     /** Releases claims held by runs that are not RUNNING. @return how many were released */
     int releaseOrphanClaims();

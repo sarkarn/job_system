@@ -19,12 +19,13 @@ import java.time.Instant;
 /**
  * Watchdog for runs, at startup and then every {@code job-system.runs.sweep-interval}:
  * <ul>
- *   <li>runs marked RUNNING that nothing here runs (the application stopped or crashed) are marked
+ *   <li>runs marked RUNNING that no node runs any more (see {@link AbandonedRuns}) are marked
  *       FAILED and their jobs released, so the jobs can run again and the runs can be resumed;</li>
- *   <li>runs going for longer than {@code job-system.runs.max-duration} are cancelled;</li>
+ *   <li>this node's runs going for longer than {@code job-system.runs.max-duration} are cancelled;</li>
  *   <li>job claims left by runs that are no longer RUNNING are released.</li>
  * </ul>
- * Assumes one application node: on several nodes, each would see the others' runs as abandoned.
+ * With several nodes, one node at a time does the first and last (a cluster lock); each node
+ * watches its own runs' duration.
  */
 @Slf4j
 @Component
@@ -35,14 +36,16 @@ public class StaleRunSweeper {
     private final AbandonedRuns abandonedRuns;
     private final TaskScheduler scheduler;
     private final JobSystemProperties.RunSettings settings;
+    private final ClusterLocks locks;
 
     public StaleRunSweeper(JobInstanceService runs, ActiveRuns activeRuns, AbandonedRuns abandonedRuns,
-                           TaskScheduler scheduler, JobSystemProperties properties) {
+                           TaskScheduler scheduler, JobSystemProperties properties, ClusterLocks locks) {
         this.runs = runs;
         this.activeRuns = activeRuns;
         this.abandonedRuns = abandonedRuns;
         this.scheduler = scheduler;
         this.settings = properties.runs();
+        this.locks = locks;
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -60,12 +63,23 @@ public class StaleRunSweeper {
 
     /** One sweep. @return how many runs it closed or cancelled */
     public int sweep() {
-        int handled = 0;
-        for (JobInstance run : runs.findByStatus(RunStatus.RUNNING)) {
-            if (abandonedRuns.isAbandoned(run) && abandonedRuns.close(run)) {
-                handled++;
+        int[] handled = {0};
+        locks.runExclusively("stale-run-sweep", Duration.ofMinutes(5), Duration.ZERO, () -> {
+            for (JobInstance run : runs.findByStatus(RunStatus.RUNNING)) {
+                if (abandonedRuns.mayBeAbandoned(run) && abandonedRuns.close(run)) {
+                    handled[0]++;
+                }
             }
-        }
+            int released = runs.releaseOrphanClaims();
+            if (released > 0) {
+                log.warn("Released {} job claim(s) held by runs that had ended", released);
+            }
+        });
+        return handled[0] + cancelOverdue();
+    }
+
+    private int cancelOverdue() {
+        int handled = 0;
         Instant now = Instant.now();
         Duration max = settings.maxDuration();
         for (RunControl run : activeRuns.all()) {
@@ -74,10 +88,6 @@ public class StaleRunSweeper {
                 log.warn("Run {} of job '{}' ran longer than {}; cancelled", run.runId(), run.jobCode(), max);
                 handled++;
             }
-        }
-        int released = runs.releaseOrphanClaims();
-        if (released > 0) {
-            log.warn("Released {} job claim(s) held by runs that had ended", released);
         }
         return handled;
     }

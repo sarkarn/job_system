@@ -10,7 +10,9 @@ import com.nns.job.system.core.JobTaskResult;
 import com.nns.job.system.core.RunContext;
 import com.nns.job.system.core.RunOptions;
 import com.nns.job.system.core.Task;
+import com.nns.job.system.core.breaker.CircuitBreakers;
 import com.nns.job.system.core.error.NonRetryableException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import com.nns.job.system.core.error.RecordRejectedException;
 import com.nns.job.system.core.ratelimit.RateLimiter;
 import com.nns.job.system.core.retry.Retrier;
@@ -91,21 +93,29 @@ public class PipelineTask extends Task {
         String code = job.jobCode();
         RunOptions options = run.options();
         Performance performance = job.definition().performance();
-        Incremental incremental = job.definition().incremental();
+        Long replayOf = options.replayOf();
+        // A replay processes records an earlier run already read: it never moves the watermark.
+        Incremental incremental = replayOf != null ? null : job.definition().incremental();
         PipelineTracker tracker = options.dryRun() ? PipelineTracker.readOnly(services.tracker()) : services.tracker();
         Retrier retrier = new Retrier(performance.retryPolicy(), services.sleeper(),
                 error -> services.retrying().accept(job.jobCode(), error));
         RateLimiter limiter = performance.rateLimitPerMinute() == null ? null
                 : services.rateLimiters().forKey(job.source().connection().name(), performance.rateLimitPerMinute());
+        // A replay reads the write log, not the source: the source's breaker has no say.
+        CircuitBreaker breaker = replayOf != null ? null
+                : services.breakers().forConnection(job.source().connection().name(), job.source().connection().circuitBreaker());
 
         Progress progress = start(tracker, incremental);
         Watermark watermark = incremental == null ? null
                 : new Watermark(incremental.field(), incremental.watermarkType(), progress.startWatermark);
         log.info("{}: {}{}{}", code, options.dryRun() ? "dry run, " : "",
-                options.resumeFrom() != null ? "resuming run " + options.resumeFrom().runId() + " at page " + (progress.pages + 1) : "starting",
+                replayOf != null ? "replaying the failed records of run " + replayOf
+                        : options.resumeFrom() != null ? "resuming run " + options.resumeFrom().runId() + " at page " + (progress.pages + 1)
+                        : "starting",
                 watermark != null ? ", watermark " + watermark.value() : "");
 
-        try (SourceReader reader = retrier.call(code + ": open source",
+        try (SourceReader reader = replayOf != null ? new ReplayReader(tracker, replayOf)
+                : retrier.call(code + ": open source",
                 () -> job.source().open(services.secrets().resolve(job.source().connection().config()), watermark));
              DestinationWriter writer = options.dryRun() ? null : retrier.call(code + ": open destination",
                      () -> job.destination().open(services.secrets().resolve(job.destination().connection().config())))) {
@@ -122,7 +132,9 @@ public class PipelineTask extends Task {
                     if (limiter != null) {
                         limiter.acquire();
                     }
-                    return handler.extract(context, pageCursor);
+                    // A replay reads the write log, whatever the job's handler reads.
+                    return replayOf != null ? reader.read(pageCursor, context.pageSize())
+                            : CircuitBreakers.call(breaker, () -> handler.extract(context, pageCursor));
                 });
                 progress.pages++;
                 progress.read += page.records().size();
@@ -144,6 +156,9 @@ public class PipelineTask extends Task {
                 progress.cursor = page.nextCursor();
                 saveCheckpoint(tracker, progress);
                 if (progress.cursor == null) {
+                    if (reader instanceof ReplayReader replay && replay.unreadable() > 0) {
+                        progress.failed += replay.unreadable();
+                    }
                     break;
                 }
                 if (progress.pages >= performance.maxPages()) {

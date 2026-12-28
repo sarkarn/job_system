@@ -87,12 +87,51 @@ performance: {pageSize: 500, maxAttempts: 4, backoffSeconds: [1, 2, 4], rateLimi
 
 - Settings are merged in this order, later wins: job type's default template (or the job's `templates`), the job file, then `environments/<job-system.environment>.yml`.
 - `${name}` is filled from Spring properties or environment variables. `{secret: name}` is read from property `secret.<name>` or env `SECRET_<NAME>` (`customers-api-key` -> `SECRET_CUSTOMERS_API_KEY`) when a run starts.
-- Connectors: `rest_api` source (pagination `none`, `page_number`, `next_link`; auth `none`, `api_key`, `bearer`, `basic`, `oauth2_client_credentials`), `postgres` source (keyset paging on `keyColumn`) and `postgres` destination.
+- Connectors: `rest_api` source (pagination `none`, `page_number`, `next_link`; auth `none`, `api_key`, `bearer`, `basic`, `oauth2_client_credentials`), `postgres` source (keyset paging on `keyColumn`), `file` source, `postgres` destination and `rest_api` destination (below).
+- Error messages about a record name the field and the kind of value (`cannot convert text (9 chars) to int`), never the value itself.
 - Transforms: `strip, lower, upper, none_if_empty, string, int, decimal, bool, json, timestamp`.
 - A record missing a `required` column is counted as failed and the run ends `PARTIAL`.
 - For logic that config can't express, set `transform.hook` to the name of a `RecordHook` bean (per record; return `null` to skip it), or `handler` to the name of a bean extending `GenericHandler` (override `extract`, `transform` or `load`).
 - Mistakes in any definition stop the application at startup, with a message per problem naming the file, job and field.
 - `./gradlew test` runs the Postgres tests with Testcontainers when Docker is available and skips them otherwise.
+- `POST /api/definitions/reload` reads every definition again and starts using them without a restart, all or nothing: if any definition is wrong it answers 422 with every problem and nothing changes. Runs in progress finish with the definition they started with; schedules are registered again. The answer lists the jobs added, removed and changed.
+- Each run records the definition it used (`definition_hash`); `GET /api/runs/{id}/definition` shows it, masked as in `/api/jobs/{code}`. A definition is stored once however many runs use it.
+
+## Files and REST destinations
+
+```yaml
+# connections.yml
+drop_folder:
+  type: file
+  config: {directory: /data/incoming}       # one folder; files in sub-folders are not read
+orders_api:
+  type: rest_api
+  config: {baseUrl: https://orders.example.com, auth: {type: bearer, token: {secret: orders-token}}}
+```
+
+```yaml
+source:
+  connectionRef: drop_folder
+  path: "customers_*.csv"     # a file name or glob; matching files are read in name order
+  format: csv                 # csv | excel; by default from the extension
+  delimiter: ","              # csv; also header (true), encoding (UTF-8)
+  sheet: Customers            # excel: default the first sheet; its first non-empty row names the columns
+  maxFileSizeMb: 50           # excel files are read into memory
+  fileInfo: true              # adds _file and _row to each record
+destination:
+  connectionRef: orders_api
+  path: /customers/{{customer_id}}   # {{field}} is filled from the row (record mode only)
+  method: PUT                 # POST (default), PUT or PATCH
+  mode: record                # record: one request per row; batch: one request per page
+  wrapIn: items               # batch: send {"items": [...]} instead of a bare array
+```
+
+- A file run's progress is the file and row it reached, so a resumed run carries on there. With `incremental`, rows at or below the watermark are skipped.
+- REST destination: a 4xx answer to a row (400, 404, 409, 422, ...) fails that row and the run goes on; 401, 403 and 405 fail the run; 408, 429, 5xx and network errors are retried. In batch mode a refused request fails every row of the batch. A retried request carries on at the row that failed, but a resumed run sends its last page again, so prefer an idempotent `PUT` (or an API that ignores duplicates) to `POST`. The error names the status, method and path as written (`HTTP 422 from PUT /customers/{{customer_id}}`), never the response body.
+
+## Replaying failed records
+
+`POST /api/runs/{id}/replay` (202) starts a run that processes again only the records the run failed, read from `JOB_WRITE_LOG`, with the job's current transform and destination. Fix the cause first (the data upstream, a mapping, the destination), then replay. The job needs `tracking: {logPayloads: true}`, since only then is the data of a failed record kept. A replay never moves the watermark and cannot be resumed; replay the original run again instead. It answers 409 if the run has not finished, was a dry run, or logged no failed records with their data.
 
 ## Incremental loads, failures and re-runs
 
@@ -130,7 +169,10 @@ tracking: {writeLogScope: batch, logPayloads: false}   # writeLogScope: none | b
 | `GET /api/runs/{id}` | A run and its tasks |
 | `GET /api/runs/{id}/failures?limit=100` | The run's failed records from `JOB_WRITE_LOG` |
 | `POST /api/runs/{id}/resume` | Starts a run that carries on from a `FAILED` or `CANCELLED` run (202) |
+| `POST /api/runs/{id}/replay` | Starts a run that processes the run's failed records again (202) |
 | `POST /api/runs/{id}/cancel` | Asks a run to stop (202); it ends `CANCELLED` |
+| `GET /api/runs/{id}/definition` | The definition the run used |
+| `POST /api/definitions/reload` | Reads the definitions again and starts using them |
 
 A job runs once at a time. Cancelling interrupts the run's tasks: they stop at their next wait (an HTTP call, a retry delay, a rate limit) or between pages, so a pipeline run can be resumed from its last page. A database statement in progress is not interrupted.
 
@@ -152,8 +194,28 @@ Notifications are sent by email when `SPRING_MAIL_HOST` is set (with `SPRING_MAI
 ## Housekeeping
 
 - Runs share a bounded pool: `job-system.runs.max-concurrent` (4) run at once and `job-system.runs.queue-capacity` (100) can wait. A waiting run already shows as `RUNNING` (its job is claimed) and can be cancelled.
-- Every `job-system.runs.sweep-interval` (1m), and at startup, runs left `RUNNING` by a stopped or crashed application are marked `FAILED` (they can then be resumed), and runs going longer than `job-system.runs.max-duration` (6h, counted from the start request, so time spent waiting counts) are cancelled. Stopping the application cancels the runs in progress; they record `CANCELLED` and can be resumed. This assumes one application node.
+- Every `job-system.runs.sweep-interval` (1m), and at startup, runs left `RUNNING` by a stopped or crashed application are marked `FAILED` (they can then be resumed), and runs going longer than `job-system.runs.max-duration` (6h, counted from the start request, so time spent waiting counts) are cancelled. Stopping the application cancels the runs in progress; they record `CANCELLED` and can be resumed.
 - At 03:30 UTC (`job-system.retention.cron`; `-` turns it off), finished runs older than `job-system.retention.keep` (90d) are deleted with their tasks and write log. Each job's latest run, latest non-dry run and latest run that set a watermark are always kept.
+
+## Several nodes
+
+Several copies of the application can share one database.
+- Give each node its own `job-system.runs.node-id` (env `JOB_NODE_ID`); by default it is the host name and server port. Each run records the node that runs it.
+- Every `job-system.runs.heartbeat-interval` (10s) a node stamps its runs. A `RUNNING` run whose node has not stamped it for `job-system.runs.heartbeat-timeout` (2m, at least three intervals) is taken as abandoned and marked `FAILED`. Times are the database's, so the nodes' clocks need not agree.
+- Any node can cancel any run: a run on another node gets the request with that node's next heartbeat.
+- Each schedule slot is fired by one node, and the sweep and the clean-up run on one node at a time (ShedLock, table `SHEDLOCK`). A job still runs once at a time across all nodes.
+
+## Circuit breakers
+
+Each source connection has a circuit breaker, shared by every job that reads from it. When at least half (`failureRateThreshold`, 50) of its recent page reads (`slidingWindowSize`, 20; once `minimumCalls`, 10, have been made) failed with a transient error (network, timeout, 429, 5xx), the breaker opens: reads from that connection fail at once, without calling it, for `waitInOpenState` (60s), then one trial read decides whether it closes again. A failing read is retried as usual, so a run waits for the breaker or fails once its attempts are used up. Errors in the data do not count, and replays do not use the breaker.
+
+Defaults are `job-system.circuit-breaker.*` (`enabled`, `failure-rate-threshold`, `minimum-calls`, `sliding-window-size`, `wait-in-open-state`); a connection can set its own:
+
+```yaml
+customers_api:
+  type: rest_api
+  circuitBreaker: {failureRateThreshold: 80, minimumCalls: 5, slidingWindowSize: 10, waitSeconds: 120}   # or {enabled: false}
+```
 
 ## Monitoring
 

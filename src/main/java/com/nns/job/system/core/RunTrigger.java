@@ -9,5 +9,7 @@ public enum RunTrigger {
     /** Code calling JobRunner directly, e.g. a test or a command-line runner. */
     MANUAL,
     /** POST /api/runs/{id}/resume: carries on from a failed or cancelled run. */
-    RESUME
+    RESUME,
+    /** POST /api/runs/{id}/replay: processes again the failed records of a run. */
+    REPLAY
 }

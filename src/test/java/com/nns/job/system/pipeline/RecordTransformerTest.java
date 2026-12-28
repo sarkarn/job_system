@@ -101,7 +101,8 @@ class RecordTransformerTest {
 
         assertThatThrownBy(() -> transformer.apply(source))
                 .isInstanceOf(RecordRejectedException.class)
-                .hasMessageContaining("customer_id: cannot convert 'forty-two' to int");
+                .hasMessageContaining("customer_id: cannot convert text (9 chars) to int")
+                .hasMessageNotContaining("forty-two");
     }
 
     @Test

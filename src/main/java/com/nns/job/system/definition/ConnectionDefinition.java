@@ -1,12 +1,21 @@
 package com.nns.job.system.definition;
 
+import com.nns.job.system.core.breaker.CircuitBreakerOverride;
+
 import java.util.Map;
 
 /**
  * A named endpoint from connections.yml. {@code config} may hold secret references
  * ({@code {secret: name}}); they are resolved only when a run opens the connection.
+ *
+ * @param circuitBreaker this connection's circuit breaker settings, over job-system.circuit-breaker.*; may be null
  */
-public record ConnectionDefinition(String name, String type, String description, Map<String, Object> config) {
+public record ConnectionDefinition(String name, String type, String description, Map<String, Object> config,
+                                   CircuitBreakerOverride circuitBreaker) {
+
+    public ConnectionDefinition(String name, String type, String description, Map<String, Object> config) {
+        this(name, type, description, config, null);
+    }
 
     public ConnectionDefinition {
         if (type == null || type.isBlank()) {
@@ -16,6 +25,6 @@ public record ConnectionDefinition(String name, String type, String description,
     }
 
     /** The YAML form, without the name (which is the map key). */
-    record Yaml(String type, String description, Map<String, Object> config) {
+    record Yaml(String type, String description, Map<String, Object> config, CircuitBreakerOverride circuitBreaker) {
     }
 }

@@ -102,5 +102,8 @@ final class PipelineJobFactory implements JobFactory {
         if (options.resumeFrom() != null && (options.dryRun() || options.watermark() != null)) {
             throw new InvalidRunRequestException("A resumed run takes no other options");
         }
+        if (options.replayOf() != null && (options.dryRun() || options.watermark() != null || options.resumeFrom() != null)) {
+            throw new InvalidRunRequestException("A replay takes no other options");
+        }
     }
 }

@@ -263,7 +263,8 @@ public class DefinitionLoader {
                 Map<String, Object> merged = resolvePlaceholders(
                         DeepMerge.merge(asMap(value), asMap(envOverrides.get(name))), "");
                 ConnectionDefinition.Yaml yaml = ConfigMapper.convert(merged, ConnectionDefinition.Yaml.class);
-                connections.put(name, new ConnectionDefinition(name, yaml.type(), yaml.description(), yaml.config()));
+                connections.put(name, new ConnectionDefinition(name, yaml.type(), yaml.description(), yaml.config(),
+                        yaml.circuitBreaker()));
             } catch (IllegalArgumentException ex) {
                 problems.add("connections.yml (connection '" + name + "')", ex.getMessage());
             }

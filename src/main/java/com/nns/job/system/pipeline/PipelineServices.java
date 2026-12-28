@@ -1,5 +1,6 @@
 package com.nns.job.system.pipeline;
 
+import com.nns.job.system.core.breaker.CircuitBreakers;
 import com.nns.job.system.core.ratelimit.RateLimiterRegistry;
 import com.nns.job.system.core.retry.Sleeper;
 import com.nns.job.system.secret.SecretResolver;
@@ -12,7 +13,13 @@ import java.util.function.BiConsumer;
  * @param retrying told (job code, error) about each page read or batch write about to be retried
  */
 public record PipelineServices(SecretResolver secrets, RateLimiterRegistry rateLimiters, Sleeper sleeper,
-                               PipelineTracker tracker, BiConsumer<String, Exception> retrying) {
+                               PipelineTracker tracker, BiConsumer<String, Exception> retrying,
+                               CircuitBreakers breakers) {
+
+    public PipelineServices(SecretResolver secrets, RateLimiterRegistry rateLimiters, Sleeper sleeper,
+                            PipelineTracker tracker, BiConsumer<String, Exception> retrying) {
+        this(secrets, rateLimiters, sleeper, tracker, retrying, CircuitBreakers.disabled());
+    }
 
     public PipelineServices(SecretResolver secrets, RateLimiterRegistry rateLimiters, Sleeper sleeper,
                             PipelineTracker tracker) {

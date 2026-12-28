@@ -58,6 +58,7 @@ public class JobExecutor {
     private final JobInstance jobInstance = new JobInstance();
     private final JobInstanceLifeCycleCallback lifeCycle;
     private RunControl control;
+    private String definitionHash;
 
     JobExecutor(JobEntity job, JobFactory jobFactory, RunTrigger trigger, RunOptions options, Dependencies deps) {
         this.job = job;
@@ -66,6 +67,11 @@ public class JobExecutor {
         this.options = options;
         this.deps = deps;
         this.lifeCycle = new JobInstanceLifeCycleCallback(jobInstance, deps.jobInstanceService());
+    }
+
+    /** The snapshot of the definition this run uses (see {@link DefinitionSnapshots}). */
+    void definitionHash(String hash) {
+        this.definitionHash = hash;
     }
 
     /** Runs the job to completion on the calling thread and returns the finished job instance. */
@@ -86,6 +92,9 @@ public class JobExecutor {
         jobInstance.setEnvironment(deps.environment());
         jobInstance.setDryRun(options.dryRun());
         jobInstance.setResumedFromId(options.resumeFrom() == null ? null : options.resumeFrom().runId());
+        jobInstance.setReplayOfId(options.replayOf());
+        jobInstance.setDefinitionHash(definitionHash);
+        jobInstance.setNodeId(deps.activeRuns().nodeId());
         try {
             // Registered before the row commits, so a committed RUNNING row that is not in
             // ActiveRuns always belongs to an application that stopped.

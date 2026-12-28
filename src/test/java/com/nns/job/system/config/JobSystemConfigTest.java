@@ -61,7 +61,8 @@ class JobSystemConfigTest {
                 new JobSystemProperties.Retention(Duration.ofDays(90), "-"),
                 new JobSystemProperties.Security(List.of()),
                 new JobSystemProperties.Notification("job-system@localhost"),
-                new JobSystemProperties.Scheduling(false));
+                new JobSystemProperties.Scheduling(false),
+                new JobSystemProperties.CircuitBreakerSettings(true, 50, 10, 20, Duration.ofSeconds(60)));
         ThreadPoolTaskExecutor executor = new JobSystemConfig().jobTaskExecutor(properties);
         executor.initialize();
         return executor;

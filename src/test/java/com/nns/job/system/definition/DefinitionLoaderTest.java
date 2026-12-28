@@ -69,6 +69,15 @@ class DefinitionLoaderTest {
     }
 
     @Test
+    void aConnection_mayHaveItsOwnCircuitBreakerSettings() {
+        List<ResolvedJob> jobs = load("valid", "local");
+
+        assertThat(job(jobs, "orders").source().connection().circuitBreaker())
+                .isEqualTo(new com.nns.job.system.core.breaker.CircuitBreakerOverride(null, 80, null, null, 120));
+        assertThat(job(jobs, "customers").source().connection().circuitBreaker()).isNull();
+    }
+
+    @Test
     void placeholdersAreResolved_butSecretsStayReferences() {
         ResolvedJob customers = job(load("valid", "local"), "customers");
 

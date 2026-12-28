@@ -4,6 +4,8 @@ import com.nns.job.system.core.error.InvalidRunRequestException;
 import com.nns.job.system.core.error.JobAlreadyRunningException;
 import com.nns.job.system.core.error.RunNotCancellableException;
 import com.nns.job.system.core.error.RunRejectedException;
+import com.nns.job.system.core.error.RunNotReplayableException;
+import com.nns.job.system.definition.DefinitionException;
 import com.nns.job.system.core.error.JobInactiveException;
 import com.nns.job.system.core.error.JobNotFoundException;
 import com.nns.job.system.core.error.RunNotFoundException;
@@ -23,7 +25,8 @@ class ApiExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
     }
 
-    @ExceptionHandler({JobInactiveException.class, RunNotResumableException.class, RunNotCancellableException.class})
+    @ExceptionHandler({JobInactiveException.class, RunNotResumableException.class, RunNotCancellableException.class,
+            RunNotReplayableException.class})
     ProblemDetail conflict(RuntimeException ex) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
     }
@@ -36,6 +39,15 @@ class ApiExceptionHandler {
             problem.setProperty("runningRunId", ex.getRunningRunId());
             problem.setProperty("runningRun", "/api/runs/" + ex.getRunningRunId());
         }
+        return problem;
+    }
+
+    /** Definitions that cannot be used: 422, with each problem. */
+    @ExceptionHandler(DefinitionException.class)
+    ProblemDetail invalidDefinitions(DefinitionException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_CONTENT,
+                "The job definitions are not valid; nothing was changed");
+        problem.setProperty("problems", ex.problems());
         return problem;
     }
 

@@ -29,6 +29,7 @@ import org.springframework.test.web.servlet.MvcResult;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -119,6 +120,10 @@ class OperationsTest {
     TaskScheduler scheduler;
     @Autowired
     JobSystemProperties properties;
+    @Autowired
+    RunHeartbeat heartbeat;
+    @Autowired
+    ClusterLocks locks;
 
     @AfterEach
     void releaseBlockedRuns() {
@@ -200,9 +205,9 @@ class OperationsTest {
         JobSystemProperties.RunSettings noTime = new JobSystemProperties.RunSettings(4, 100, Duration.ofHours(1), Duration.ZERO);
         JobSystemProperties strict = new JobSystemProperties(properties.environment(), properties.task(), properties.pool(),
                 properties.definitions(), noTime, properties.retention(), properties.security(), properties.notification(),
-                properties.scheduling());
+                properties.scheduling(), properties.circuitBreaker());
 
-        assertThat(new StaleRunSweeper(runs, activeRuns, abandonedRuns, scheduler, strict).sweep()).isEqualTo(1);
+        assertThat(new StaleRunSweeper(runs, activeRuns, abandonedRuns, scheduler, strict, ClusterLocks.local()).sweep()).isEqualTo(1);
 
         assertThat(waitForEnd(runId)).isEqualTo("CANCELLED");
         mockMvc.perform(get("/api/runs/{id}", runId))
@@ -293,5 +298,92 @@ class OperationsTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.measurements[0].value").isNumber());
         mockMvc.perform(get("/actuator/metrics/job.runs.active")).andExpect(status().isOk());
+    }
+
+    // ------------------------------------------------------------------ several nodes (Phase 5)
+
+    /** A RUNNING run of RetentionJob that node "node-b" started, last stamped at {@code heartbeat}. */
+    private Long runOnAnotherNode(OffsetDateTime heartbeat) {
+        Long jobId = jobRepository.findByCode("RetentionJob").orElseThrow().getId();
+        JobInstance run = new JobInstance();
+        run.setJobId(jobId);
+        run.setStatus(RunStatus.RUNNING);
+        run.setTriggerSource(RunTrigger.SCHEDULE);
+        run.setStartTime(Instant.now());
+        run.setNodeId("node-b");
+        run = jobInstanceRepository.save(run);
+        jdbc.update("UPDATE job_instance SET heartbeat_at = ? WHERE id = ?", heartbeat, run.getId());
+        jdbc.update("UPDATE job SET running_instance_id = ? WHERE id = ?", run.getId(), jobId);
+        return run.getId();
+    }
+
+    private void stopHeartbeat(Long runId) {
+        jdbc.update("UPDATE job_instance SET heartbeat_at = ? WHERE id = ?", OffsetDateTime.now().minusHours(1), runId);
+    }
+
+    @Test
+    void aRunOfAnotherLiveNode_isLeftAlone_untilItsHeartbeatStops() throws Exception {
+        Long runId = runOnAnotherNode(OffsetDateTime.now());
+        Long jobId = jobRepository.findByCode("RetentionJob").orElseThrow().getId();
+
+        assertThat(sweeper.sweep()).isZero();
+        assertThat(jobInstanceRepository.findById(runId).orElseThrow().getStatus()).isEqualTo(RunStatus.RUNNING);
+        mockMvc.perform(post("/api/runs/{id}/resume", runId))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail").value("Run " + runId + " cannot be resumed: it is still running on node node-b"));
+        assertThat(runs.runningRunId(jobId)).contains(runId);
+
+        stopHeartbeat(runId);
+        assertThat(sweeper.sweep()).isEqualTo(1);
+        assertThat(jobInstanceRepository.findById(runId).orElseThrow().getStatus()).isEqualTo(RunStatus.FAILED);
+        assertThat(runs.runningRunId(jobId)).isEmpty();
+    }
+
+    @Test
+    void cancellingARunOfAnotherNode_leavesTheRequestForThatNode() throws Exception {
+        Long runId = runOnAnotherNode(OffsetDateTime.now());
+
+        mockMvc.perform(post("/api/runs/{id}/cancel", runId)).andExpect(status().isAccepted());
+        assertThat(jdbc.queryForObject("SELECT cancel_requested FROM job_instance WHERE id = ?", String.class, runId))
+                .isEqualTo("Cancelled through the API");
+
+        stopHeartbeat(runId);
+        mockMvc.perform(post("/api/runs/{id}/cancel", runId))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail").value("Run " + runId
+                        + " cannot be cancelled: it had stopped without finishing; it is now marked FAILED"));
+        mockMvc.perform(post("/api/runs/{id}/cancel", runId))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail").value("Run " + runId + " cannot be cancelled: it has already ended FAILED"));
+    }
+
+    @Test
+    void theHeartbeat_stampsThisNodesRuns_andPicksUpCancelRequestsFromOtherNodes() throws Exception {
+        long runId = startBlocking();
+        assertThat(jdbc.queryForObject("SELECT node_id FROM job_instance WHERE id = ?", String.class, runId))
+                .isEqualTo(activeRuns.nodeId());
+        jdbc.update("UPDATE job_instance SET heartbeat_at = NULL WHERE id = ?", runId);
+
+        assertThat(heartbeat.beat()).isZero();
+        assertThat(jdbc.queryForObject("SELECT heartbeat_at FROM job_instance WHERE id = ?", OffsetDateTime.class, runId))
+                .isNotNull();
+
+        jdbc.update("UPDATE job_instance SET cancel_requested = ? WHERE id = ?", "Stopped from node-b", runId);
+        assertThat(heartbeat.beat()).isEqualTo(1);
+        assertThat(waitForEnd(runId)).isEqualTo("CANCELLED");
+        mockMvc.perform(get("/api/runs/{id}", runId))
+                .andExpect(jsonPath("$.failureReason").value("Cancelled: Stopped from node-b"));
+    }
+
+    @Test
+    void aClusterLock_isHeldByOneAtATime() {
+        boolean[] inner = {true};
+        assertThat(locks.runExclusively("ops-test", Duration.ofMinutes(1), Duration.ZERO,
+                () -> inner[0] = locks.runExclusively("ops-test", Duration.ofMinutes(1), Duration.ZERO, () -> { }))).isTrue();
+        assertThat(inner[0]).isFalse();
+        assertThat(locks.runExclusively("ops-test", Duration.ofMinutes(1), Duration.ofMinutes(1), () -> { })).isTrue();
+        assertThat(locks.runExclusively("ops-test", Duration.ofMinutes(1), Duration.ZERO, () -> { }))
+                .as("held for at least a minute after the task").isFalse();
+        assertThat(ClusterLocks.lockName("schedule:" + "x".repeat(100))).hasSize(64).startsWith("schedule:xxx");
     }
 }

@@ -59,6 +59,16 @@ public class JdbcPipelineTracker implements PipelineTracker {
     }
 
     @Override
+    public List<ReplayReader.LoggedRecord> failedRecords(Long runId, long afterId, int limit) {
+        return jdbc.query("""
+                SELECT id, payload FROM job_write_log
+                 WHERE job_instance_id = ? AND status = 'FAILED' AND scope = 'RECORD' AND payload IS NOT NULL
+                   AND id > ? ORDER BY id LIMIT ?""",
+                (rs, row) -> new ReplayReader.LoggedRecord(rs.getLong("id"), rs.getString("payload")),
+                runId, afterId, limit);
+    }
+
+    @Override
     public void checkpoint(JobTaskInstance task, String checkpoint, long read, long loaded, long failed, int pages) {
         if (task == null) {
             return;

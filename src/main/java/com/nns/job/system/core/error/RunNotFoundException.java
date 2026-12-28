@@ -6,4 +6,9 @@ public class RunNotFoundException extends RuntimeException {
     public RunNotFoundException(Long runId) {
         super("Run " + runId + " does not exist");
     }
+
+    /** The run exists, but what was asked about it does not. */
+    public RunNotFoundException(Long runId, String reason) {
+        super("Run " + runId + ": " + reason);
+    }
 }

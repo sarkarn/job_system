@@ -70,6 +70,22 @@ public class JobInstance {
     @Column(name = "RESUMED_FROM_ID")
     private Long resumedFromId;
 
+    /** The run whose failed records this run processed again (POST /api/runs/{id}/replay). */
+    @Column(name = "REPLAY_OF_ID")
+    private Long replayOfId;
+
+    /** SHA-256 of the definition the run used (JOB_DEFINITION); jobs written in code have none. */
+    @Column(name = "DEFINITION_HASH", length = 64)
+    private String definitionHash;
+
+    /**
+     * The application node running the run (job-system.runs.node-id). The node also stamps
+     * HEARTBEAT_AT and reads CANCEL_REQUESTED; those two are written with SQL only, so saving
+     * this entity never overwrites them.
+     */
+    @Column(name = "NODE_ID", length = 100)
+    private String nodeId;
+
     @Column(name = "start_time")
     private Instant startTime;
 

@@ -10,22 +10,13 @@ import tools.jackson.core.JacksonException;
 
 import java.io.IOException;
 import java.net.URI;
-import java.net.URLEncoder;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.time.Instant;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.StringJoiner;
 
 /**
  * Reads one run's pages from a REST API.
@@ -38,22 +29,14 @@ final class RestApiReader implements SourceReader {
 
     private static final int MAX_ERROR_BODY = 500;
 
-    private final String connectionName;
     private final RestConnectionConfig connection;
     private final RestSourceOptions options;
-    private final HttpClient http;
-
-    private String oauthToken;
-    private Instant oauthTokenExpires = Instant.MIN;
+    private final RestClient client;
 
     RestApiReader(String connectionName, RestConnectionConfig connection, RestSourceOptions options) {
-        this.connectionName = connectionName;
         this.connection = connection;
         this.options = options;
-        this.http = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(connection.timeoutSeconds()))
-                .followRedirects(HttpClient.Redirect.NEVER) // a redirect could carry the credentials elsewhere
-                .build();
+        this.client = new RestClient(connectionName, connection);
     }
 
     @Override
@@ -92,7 +75,7 @@ final class RestApiReader implements SourceReader {
 
     @Override
     public void close() {
-        http.close();
+        client.close();
     }
 
     // ------------------------------------------------------------------ paging
@@ -130,7 +113,8 @@ final class RestApiReader implements SourceReader {
         List<Map<String, Object>> records = new ArrayList<>(list.size());
         for (Object item : list) {
             if (!(item instanceof Map)) {
-                throw new NonRetryableException(describe() + ": records must be JSON objects, found " + item);
+                throw new NonRetryableException(describe() + ": records must be JSON objects, found "
+                        + com.nns.job.system.util.Values.describe(item));
             }
             records.add((Map<String, Object>) item);
         }
@@ -140,25 +124,14 @@ final class RestApiReader implements SourceReader {
     // ------------------------------------------------------------------ HTTP
 
     private Object send(URI uri) throws IOException, InterruptedException {
-        HttpRequest.Builder request = HttpRequest.newBuilder(uri)
-                .timeout(Duration.ofSeconds(connection.timeoutSeconds()))
-                .header("Accept", "application/json");
-        connection.headers().forEach(request::setHeader);
-        options.headers().forEach(request::setHeader);
-        authenticate(request);
+        HttpRequest.Builder request = client.request(uri, options.headers());
         if (options.method().equals("POST")) {
             String json = options.body() == null ? "{}" : ConfigMapper.mapper().writeValueAsString(options.body());
             request.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(json));
         } else {
             request.GET();
         }
-
-        HttpResponse<String> response;
-        try {
-            response = http.send(request.build(), HttpResponse.BodyHandlers.ofString());
-        } catch (IOException ex) {
-            throw new RetryableException(describe() + ": " + uri.getPath() + " failed: " + ex, ex);
-        }
+        HttpResponse<String> response = client.send(request.build(), uri.getPath());
 
         int status = response.statusCode();
         if (status >= 200 && status < 300) {
@@ -169,92 +142,19 @@ final class RestApiReader implements SourceReader {
             }
         }
         String message = describe() + ": HTTP " + status + " from " + uri.getPath() + ": " + shorten(response.body());
-        if (status == 401 && "oauth2_client_credentials".equals(connection.auth().type())) {
-            oauthToken = null; // the token may have been revoked; get a new one on the retry
-            throw new RetryableException(message);
+        if (status == 401 && client.retriesUnauthorized()) {
+            throw new RetryableException(message); // the token may have been revoked; the retry gets a new one
         }
-        if (status == 408 || status == 429 || status >= 500) {
-            throw new RetryableException(message, null, retryAfter(response));
+        if (RestClient.isRetryable(status)) {
+            throw new RetryableException(message, null, RestClient.retryAfter(response));
         }
         throw new NonRetryableException(message);
-    }
-
-    private void authenticate(HttpRequest.Builder request) throws IOException, InterruptedException {
-        RestConnectionConfig.Auth auth = connection.auth();
-        switch (auth.type()) {
-            case "api_key" -> request.setHeader(auth.header(), auth.value());
-            case "bearer" -> request.setHeader("Authorization", "Bearer " + auth.token());
-            case "basic" -> request.setHeader("Authorization", "Basic " + Base64.getEncoder()
-                    .encodeToString((auth.username() + ":" + auth.password()).getBytes(StandardCharsets.UTF_8)));
-            case "oauth2_client_credentials" -> request.setHeader("Authorization", "Bearer " + oauthToken());
-            default -> {
-            }
-        }
-    }
-
-    private String oauthToken() throws IOException, InterruptedException {
-        if (oauthToken != null && Instant.now().isBefore(oauthTokenExpires)) {
-            return oauthToken;
-        }
-        RestConnectionConfig.Auth auth = connection.auth();
-        StringJoiner form = new StringJoiner("&");
-        form.add("grant_type=client_credentials");
-        form.add("client_id=" + encode(auth.clientId()));
-        form.add("client_secret=" + encode(auth.clientSecret()));
-        if (auth.scope() != null) {
-            form.add("scope=" + encode(auth.scope()));
-        }
-        HttpRequest request = HttpRequest.newBuilder(URI.create(auth.tokenUrl()))
-                .timeout(Duration.ofSeconds(connection.timeoutSeconds()))
-                .header("Content-Type", "application/x-www-form-urlencoded")
-                .header("Accept", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(form.toString()))
-                .build();
-        HttpResponse<String> response;
-        try {
-            response = http.send(request, HttpResponse.BodyHandlers.ofString());
-        } catch (IOException ex) {
-            throw new RetryableException(describe() + ": token request failed: " + ex, ex);
-        }
-        int status = response.statusCode();
-        if (status == 429 || status >= 500) {
-            throw new RetryableException(describe() + ": token request returned HTTP " + status, null, retryAfter(response));
-        }
-        if (status < 200 || status >= 300) {
-            // Don't echo the body: some servers repeat the submitted credentials.
-            throw new NonRetryableException(describe() + ": token request returned HTTP " + status);
-        }
-        Object token;
-        Object expiresIn;
-        try {
-            Object body = ConfigMapper.mapper().readValue(response.body(), Object.class);
-            token = MapPaths.get(body, "access_token");
-            expiresIn = MapPaths.get(body, "expires_in");
-        } catch (JacksonException ex) {
-            throw new NonRetryableException(describe() + ": token response is not JSON", ex);
-        }
-        if (!(token instanceof String value) || value.isBlank()) {
-            throw new NonRetryableException(describe() + ": token response has no access_token");
-        }
-        long seconds = expiresIn instanceof Number n ? n.longValue() : 300;
-        oauthToken = value;
-        oauthTokenExpires = Instant.now().plusSeconds(Math.max(0, seconds - 30)); // renew a little early
-        return oauthToken;
     }
 
     // ------------------------------------------------------------------ helpers
 
     private URI uri(String path, Map<String, Object> params) {
-        StringJoiner query = new StringJoiner("&");
-        params.forEach((key, value) -> {
-            if (value instanceof List<?> list) {
-                list.forEach(item -> query.add(encode(key) + "=" + encode(String.valueOf(item))));
-            } else if (value != null) {
-                query.add(encode(key) + "=" + encode(String.valueOf(value)));
-            }
-        });
-        String base = connection.baseUrl() + (path.startsWith("/") ? path : "/" + path);
-        return URI.create(query.length() == 0 ? base : base + (base.contains("?") ? "&" : "?") + query);
+        return client.uri(path, params);
     }
 
     /**
@@ -276,32 +176,12 @@ final class RestApiReader implements SourceReader {
         return uri.getPort() != -1 ? uri.getPort() : "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
     }
 
-    /** Retry-After as seconds or an HTTP date; null if absent or unreadable. */
     static Duration retryAfter(HttpResponse<?> response) {
-        String value = response.headers().firstValue("Retry-After").orElse(null);
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        try {
-            return Duration.ofSeconds(Math.max(0, Long.parseLong(value.strip())));
-        } catch (NumberFormatException ignored) {
-            // not seconds; try a date
-        }
-        try {
-            Duration wait = Duration.between(Instant.now(),
-                    ZonedDateTime.parse(value.strip(), DateTimeFormatter.RFC_1123_DATE_TIME).toInstant());
-            return wait.isNegative() ? Duration.ZERO : wait;
-        } catch (DateTimeParseException ex) {
-            return null;
-        }
+        return RestClient.retryAfter(response);
     }
 
     private String describe() {
-        return "Connection '" + connectionName + "'";
-    }
-
-    private static String encode(String value) {
-        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+        return client.describe();
     }
 
     private static String shorten(String body) {
