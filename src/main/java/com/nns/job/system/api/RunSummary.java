@@ -20,7 +20,7 @@ import java.util.List;
  * @param cancelRequested  the run is still going, but has been asked to stop
  * @param tasks            the run's tasks; only in GET /api/runs/{id}
  */
-public record RunSummary(Long runId, String jobCode, RunStatus status, RunTrigger trigger, String environment,
+public record RunSummary(Long runId, String jobName, RunStatus status, RunTrigger trigger, String environment,
                          boolean dryRun, long recordsRead, long recordsLoaded, long recordsFailed, int pages,
                          String newWatermark, Long resumedFromRunId, Long replayOfRunId, String definitionHash, Instant startTime, Instant endTime,
                          String failureReason, String errorClass,
@@ -39,11 +39,11 @@ public record RunSummary(Long runId, String jobCode, RunStatus status, RunTrigge
         }
     }
 
-    static RunSummary of(String jobCode, JobInstance instance) {
-        return of(jobCode, instance, null, null);
+    static RunSummary of(String jobName, JobInstance instance) {
+        return of(jobName, instance, null, null);
     }
 
-    static RunSummary of(String jobCode, JobInstance instance, Boolean cancelRequested, List<JobTaskInstance> tasks) {
+    static RunSummary of(String jobName, JobInstance instance, Boolean cancelRequested, List<JobTaskInstance> tasks) {
         long read = instance.getRecordsRead();
         long loaded = instance.getRecordsLoaded();
         long failed = instance.getRecordsFailed();
@@ -54,7 +54,7 @@ public record RunSummary(Long runId, String jobCode, RunStatus status, RunTrigge
             failed = tasks.stream().mapToLong(JobTaskInstance::getRecordsFailed).sum();
             pages = tasks.stream().mapToInt(JobTaskInstance::getPages).sum();
         }
-        return new RunSummary(instance.getId(), jobCode, instance.getStatus(), instance.getTriggerSource(),
+        return new RunSummary(instance.getId(), jobName, instance.getStatus(), instance.getTriggerSource(),
                 instance.getEnvironment(), instance.isDryRun(), read, loaded, failed, pages,
                 instance.getNewWatermark(), instance.getResumedFromId(), instance.getReplayOfId(), instance.getDefinitionHash(),
                 instance.getStartTime(), instance.getEndTime(),

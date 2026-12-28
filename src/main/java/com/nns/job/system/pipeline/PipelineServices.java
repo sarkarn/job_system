@@ -10,7 +10,7 @@ import java.util.function.BiConsumer;
 /**
  * Shared services every pipeline run uses.
  *
- * @param retrying told (job code, error) about each page read or batch write about to be retried
+ * @param retrying told (job name, error) about each page read or batch write about to be retried
  */
 public record PipelineServices(SecretResolver secrets, RateLimiterRegistry rateLimiters, Sleeper sleeper,
                                PipelineTracker tracker, BiConsumer<String, Exception> retrying,
@@ -23,7 +23,7 @@ public record PipelineServices(SecretResolver secrets, RateLimiterRegistry rateL
 
     public PipelineServices(SecretResolver secrets, RateLimiterRegistry rateLimiters, Sleeper sleeper,
                             PipelineTracker tracker) {
-        this(secrets, rateLimiters, sleeper, tracker, (jobCode, error) -> {
+        this(secrets, rateLimiters, sleeper, tracker, (jobName, error) -> {
         });
     }
 }

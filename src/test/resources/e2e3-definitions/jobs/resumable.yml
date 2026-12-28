@@ -1,4 +1,0 @@
-jobCode: e3_resumable
-source: {connectionRef: crm, table: crm.contacts_r, keyColumn: id}
-destination: {connectionRef: warehouse, table: dw.contacts_resumed}
-handler: crashOnce

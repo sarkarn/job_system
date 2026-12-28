@@ -1,0 +1,12 @@
+{
+  "jobName": "twice",
+  "source": {
+    "connectionRef": "orders_api",
+    "path": "/x"
+  },
+  "destination": {
+    "connectionRef": "warehouse_pg",
+    "table": "x",
+    "keyColumns": ["id"]
+  }
+}

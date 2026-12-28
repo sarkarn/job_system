@@ -89,16 +89,16 @@ public class JobScheduler {
         List<String> scheduled = new ArrayList<>();
         List<JobFactory> jobs = runner.jobFactories().stream()
                 .filter(job -> job.schedule() != null)
-                .sorted(Comparator.comparing(JobFactory::jobCode))
+                .sorted(Comparator.comparing(JobFactory::jobName))
                 .toList();
         for (JobFactory job : jobs) {
             JobSchedule schedule = job.schedule();
             if (!schedule.enabledIn(environment)) {
-                log.info("Job '{}' has a schedule, but not for environment '{}' (only {})", job.jobCode(),
+                log.info("Job '{}' has a schedule, but not for environment '{}' (only {})", job.jobName(),
                         environment, schedule.enabledEnvironments());
                 continue;
             }
-            String code = job.jobCode();
+            String code = job.jobName();
             ScheduledFuture<?> future = scheduler.schedule(() -> fireOnce(code), new CronTrigger(schedule.cron(), ZoneOffset.UTC));
             if (future != null) {
                 registered.add(future);
@@ -109,26 +109,26 @@ public class JobScheduler {
     }
 
     /** Fires the slot unless another node has. Starting a run is quick, so the lock is held for {@link #SLOT_LOCK}. */
-    void fireOnce(String jobCode) {
+    void fireOnce(String jobName) {
         try {
-            if (!locks.runExclusively("schedule:" + jobCode, Duration.ofMinutes(10), SLOT_LOCK, () -> fire(jobCode))) {
-                log.debug("Another node fired the schedule of job '{}'", jobCode);
+            if (!locks.runExclusively("schedule:" + jobName, Duration.ofMinutes(10), SLOT_LOCK, () -> fire(jobName))) {
+                log.debug("Another node fired the schedule of job '{}'", jobName);
             }
         } catch (RuntimeException ex) {
-            log.error("The schedule of job '{}' could not take its lock", jobCode, ex);
+            log.error("The schedule of job '{}' could not take its lock", jobName, ex);
         }
     }
 
-    void fire(String jobCode) {
+    void fire(String jobName) {
         try {
-            JobRunner.StartedRun run = runner.start(jobCode, RunTrigger.SCHEDULE, RunOptions.NONE);
-            log.info("Schedule started run {} of job '{}'", run.runId(), jobCode);
+            JobRunner.StartedRun run = runner.start(jobName, RunTrigger.SCHEDULE, RunOptions.NONE);
+            log.info("Schedule started run {} of job '{}'", run.runId(), jobName);
         } catch (JobAlreadyRunningException ex) {
-            log.warn("Skipped the scheduled run of job '{}': {}", jobCode, ex.getMessage());
+            log.warn("Skipped the scheduled run of job '{}': {}", jobName, ex.getMessage());
         } catch (JobInactiveException ex) {
-            log.info("Skipped the scheduled run of job '{}': it is switched off", jobCode);
+            log.info("Skipped the scheduled run of job '{}': it is switched off", jobName);
         } catch (RuntimeException ex) {
-            log.error("The scheduled run of job '{}' could not start", jobCode, ex);
+            log.error("The scheduled run of job '{}' could not start", jobName, ex);
         }
     }
 }

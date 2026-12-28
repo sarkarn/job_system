@@ -1,3 +1,0 @@
-jobCode: bad_paging
-source: {connectionRef: orders_api, path: /x, pagination: {type: cursor}}
-destination: {connectionRef: warehouse_pg, table: x, keyColumns: [id]}

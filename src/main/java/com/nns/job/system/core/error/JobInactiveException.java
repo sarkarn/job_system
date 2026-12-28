@@ -1,9 +1,9 @@
 package com.nns.job.system.core.error;
 
-/** The job exists but is switched off (JOB.IS_ACTIVE is not 'Y'). */
+/** The job exists but is switched off ("enabled": false in its definition). */
 public class JobInactiveException extends RuntimeException {
 
-    public JobInactiveException(String jobCode) {
-        super("Job '" + jobCode + "' is not active");
+    public JobInactiveException(String jobName) {
+        super("Job '" + jobName + "' is not active");
     }
 }

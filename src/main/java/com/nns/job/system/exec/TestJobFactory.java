@@ -1,28 +1,21 @@
 package com.nns.job.system.exec;
 
-import com.nns.job.system.core.JobFactory;
 import com.nns.job.system.core.JobInstancePreExecuteCallback;
 import com.nns.job.system.core.Task;
+import com.nns.job.system.core.TaskFactory;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
 
-/** Sample job: ten tasks that each log a line. Run it with POST /api/jobs/TestJob/runs. */
+/**
+ * Sample Java job: ten tasks that each log a line. Defined in job-definitions/jobs/test_job.json;
+ * run it with POST /api/jobs/TestJob/runs.
+ */
 @Component
-public class TestJobFactory implements JobFactory {
+public class TestJobFactory implements TaskFactory {
 
-    public static final String JOB_CODE = "TestJob";
-
-    @Override
-    public String jobCode() {
-        return JOB_CODE;
-    }
-
-    @Override
-    public String jobName() {
-        return "Test Job";
-    }
+    public static final String JOB_NAME = "TestJob";
 
     @Override
     public JobInstancePreExecuteCallback preExecuteCallback() {

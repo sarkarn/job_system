@@ -1,5 +1,0 @@
-REST_API_TO_POSTGRES:
-  source: rest_api
-  destination: postgres
-  defaultTemplate: api_to_db_defaults
-  description: Pull records from a paginated REST API into a Postgres table

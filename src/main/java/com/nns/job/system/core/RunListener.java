@@ -16,6 +16,6 @@ public interface RunListener {
     }
 
     /** A task, page read or batch write of the job is about to be tried again after {@code error}. */
-    default void retrying(String jobCode, Throwable error) {
+    default void retrying(String jobName, Throwable error) {
     }
 }

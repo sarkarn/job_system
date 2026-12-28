@@ -1,9 +1,0 @@
-copy_contacts:
-  destination: {keyColumns: [id]}
-  incremental: {field: updated_at, initial: "2000-01-01T00:00:00Z"}
-  transform:
-    mapping:
-      id: id
-      email: email
-      updated_at: updated_at
-  performance: {pageSize: 100, loadBatchSize: 500, maxAttempts: 2, backoffSeconds: [0], jitter: 0}

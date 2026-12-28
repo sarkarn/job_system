@@ -5,14 +5,13 @@ import com.nns.job.system.ApiRuns;
 import com.nns.job.system.config.JobSystemProperties;
 import com.nns.job.system.core.AbandonedRuns;
 import com.nns.job.system.core.ActiveRuns;
-import com.nns.job.system.core.JobFactory;
+import com.nns.job.system.core.TaskFactory;
 import com.nns.job.system.core.JobTaskResult;
 import com.nns.job.system.core.RunStatus;
 import com.nns.job.system.core.RunTrigger;
 import com.nns.job.system.core.Task;
 import com.nns.job.system.db.entity.JobInstance;
 import com.nns.job.system.db.repository.JobInstanceRepository;
-import com.nns.job.system.db.repository.JobRepository;
 import com.nns.job.system.service.JobInstanceService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -24,6 +23,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
@@ -46,18 +46,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
+@TestPropertySource(properties = "job-system.definitions.location=classpath:ops-test-definitions/")
 class OperationsTest {
 
     /** One task that waits until released (or interrupted). */
-    static class BlockingJob implements JobFactory {
-        static final String JOB_CODE = "BlockingJob";
+    static class BlockingJob implements TaskFactory {
+        static final String JOB_NAME = "BlockingJob";
         static volatile CountDownLatch started = new CountDownLatch(1);
         static volatile CountDownLatch release = new CountDownLatch(1);
-
-        @Override
-        public String jobCode() {
-            return JOB_CODE;
-        }
 
         @Override
         public List<Task> createTasks() {
@@ -72,13 +68,8 @@ class OperationsTest {
         }
     }
 
-    /** Never run; its JOB row holds the runs the retention test makes up. */
-    static class RetentionJob implements JobFactory {
-        @Override
-        public String jobCode() {
-            return "RetentionJob";
-        }
-
+    /** Never run; the retention and several-node tests make up runs of it. */
+    static class RetentionJob implements TaskFactory {
         @Override
         public List<Task> createTasks() {
             return List.of();
@@ -102,8 +93,6 @@ class OperationsTest {
     MockMvc mockMvc;
     @Autowired
     JdbcTemplate jdbc;
-    @Autowired
-    JobRepository jobRepository;
     @Autowired
     JobInstanceRepository jobInstanceRepository;
     @Autowired
@@ -133,7 +122,7 @@ class OperationsTest {
     private long startBlocking() throws Exception {
         BlockingJob.started = new CountDownLatch(1);
         BlockingJob.release = new CountDownLatch(1);
-        MvcResult started = mockMvc.perform(post("/api/jobs/{code}/runs", BlockingJob.JOB_CODE))
+        MvcResult started = mockMvc.perform(post("/api/jobs/{code}/runs", BlockingJob.JOB_NAME))
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.status").value("RUNNING"))
                 .andReturn();
@@ -160,11 +149,11 @@ class OperationsTest {
     void startingARunningJob_returns409_untilItEnds() throws Exception {
         long runId = startBlocking();
 
-        mockMvc.perform(post("/api/jobs/{code}/runs", BlockingJob.JOB_CODE))
+        mockMvc.perform(post("/api/jobs/{code}/runs", BlockingJob.JOB_NAME))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.runningRunId").value(runId))
                 .andExpect(jsonPath("$.runningRun").value("/api/runs/" + runId));
-        mockMvc.perform(get("/api/jobs/{code}", BlockingJob.JOB_CODE))
+        mockMvc.perform(get("/api/jobs/{code}", BlockingJob.JOB_NAME))
                 .andExpect(jsonPath("$.runningRunId").value(runId));
         mockMvc.perform(get("/api/runs/{id}", runId))
                 .andExpect(jsonPath("$.status").value("RUNNING"))
@@ -172,10 +161,10 @@ class OperationsTest {
 
         BlockingJob.release.countDown();
         assertThat(waitForEnd(runId)).isEqualTo("SUCCEEDED");
-        ApiRuns.finished(mockMvc, post("/api/jobs/{code}/runs", BlockingJob.JOB_CODE))
+        ApiRuns.finished(mockMvc, post("/api/jobs/{code}/runs", BlockingJob.JOB_NAME))
                 .andExpect(jsonPath("$.status").value("SUCCEEDED"))
                 .andExpect(jsonPath("$.recordsLoaded").value(3));
-        mockMvc.perform(get("/api/jobs/{code}/runs", BlockingJob.JOB_CODE).param("limit", "2"))
+        mockMvc.perform(get("/api/jobs/{code}/runs", BlockingJob.JOB_NAME).param("limit", "2"))
                 .andExpect(jsonPath("$.length()").value(2))
                 .andExpect(jsonPath("$[1].runId").value(runId));
     }
@@ -195,7 +184,7 @@ class OperationsTest {
         mockMvc.perform(post("/api/runs/{id}/cancel", runId))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.detail").value("Run " + runId + " cannot be cancelled: it has already ended CANCELLED"));
-        assertThat(runs.runningRunId(jobRepository.findByCode(BlockingJob.JOB_CODE).orElseThrow().getId())).isEmpty();
+        assertThat(runs.runningRunId(BlockingJob.JOB_NAME)).isEmpty();
         mockMvc.perform(post("/api/runs/{id}/cancel", 999_999)).andExpect(status().isNotFound());
     }
 
@@ -216,14 +205,14 @@ class OperationsTest {
 
     @Test
     void theSweeper_closesRunsLeftRunningByAStoppedApplication_andFreesTheirJobs() {
-        Long jobId = jobRepository.findByCode("RetentionJob").orElseThrow().getId();
+        String jobName = "RetentionJob";
         JobInstance stuck = new JobInstance();
-        stuck.setJobId(jobId);
+        stuck.setJobName(jobName);
         stuck.setStatus(RunStatus.RUNNING);
         stuck.setTriggerSource(RunTrigger.SCHEDULE);
         stuck.setStartTime(Instant.now());
         stuck = jobInstanceRepository.save(stuck);
-        jdbc.update("UPDATE job SET running_instance_id = ? WHERE id = ?", stuck.getId(), jobId);
+        jdbc.update("INSERT INTO job_lock (job_name, run_id, claimed_at) VALUES (?, ?, CURRENT_TIMESTAMP)", jobName, stuck.getId());
 
         assertThat(sweeper.sweep()).isEqualTo(1);
 
@@ -231,22 +220,22 @@ class OperationsTest {
         assertThat(closed.getStatus()).isEqualTo(RunStatus.FAILED);
         assertThat(closed.getFailureReason()).isEqualTo(AbandonedRuns.REASON);
         assertThat(closed.getEndTime()).isNotNull();
-        assertThat(runs.runningRunId(jobId)).isEmpty();
+        assertThat(runs.runningRunId(jobName)).isEmpty();
         assertThat(sweeper.sweep()).isZero();
     }
 
     @Test
     void retention_deletesOldRuns_butKeepsWhatResumeAndWatermarksNeed() {
-        Long jobId = jobRepository.findByCode("RetentionJob").orElseThrow().getId();
+        String jobName = "RetentionJob";
         Instant old = Instant.now().minus(200, ChronoUnit.DAYS);
-        JobInstance failed = save(jobId, RunStatus.FAILED, old, false, null, null);
-        jdbc.update("INSERT INTO job_task_instance (job_id, job_instance_id, status, attempts, records_read, records_loaded,"
-                + " records_failed, pages) VALUES (?, ?, 'FAILED', 1, 0, 0, 0, 0)", jobId, failed.getId());
+        JobInstance failed = save(jobName, RunStatus.FAILED, old, false, null, null);
+        jdbc.update("INSERT INTO job_task_instance (job_instance_id, status, attempts, records_read, records_loaded,"
+                + " records_failed, pages) VALUES (?, 'FAILED', 1, 0, 0, 0, 0)", failed.getId());
         jdbc.update("INSERT INTO job_write_log (job_instance_id, page_no, scope, stage, status, record_count, created_at)"
                 + " VALUES (?, 1, 'RECORD', 'LOAD', 'FAILED', 1, CURRENT_TIMESTAMP)", failed.getId());
-        JobInstance watermark = save(jobId, RunStatus.SUCCEEDED, old, false, "w1", null);
-        JobInstance resumed = save(jobId, RunStatus.FAILED, old, false, null, failed.getId());
-        JobInstance dryRun = save(jobId, RunStatus.SUCCEEDED, old, true, null, null);
+        JobInstance watermark = save(jobName, RunStatus.SUCCEEDED, old, false, "w1", null);
+        JobInstance resumed = save(jobName, RunStatus.FAILED, old, false, null, failed.getId());
+        JobInstance dryRun = save(jobName, RunStatus.SUCCEEDED, old, true, null, null);
 
         assertThat(retention.deleteOlderThan(Instant.now().minus(90, ChronoUnit.DAYS))).isEqualTo(1);
 
@@ -257,12 +246,12 @@ class OperationsTest {
         assertThat(jobInstanceRepository.findById(resumed.getId())).isPresent()     // latest real run
                 .get().extracting(JobInstance::getResumedFromId).isNull();
         assertThat(jobInstanceRepository.findById(dryRun.getId())).isPresent();     // latest run
-        assertThat(runs.lastWatermark(jobId)).contains("w1");
+        assertThat(runs.lastWatermark(jobName)).contains("w1");
     }
 
-    private JobInstance save(Long jobId, RunStatus status, Instant at, boolean dryRun, String watermark, Long resumedFrom) {
+    private JobInstance save(String jobName, RunStatus status, Instant at, boolean dryRun, String watermark, Long resumedFrom) {
         JobInstance run = new JobInstance();
-        run.setJobId(jobId);
+        run.setJobName(jobName);
         run.setStatus(status);
         run.setTriggerSource(RunTrigger.MANUAL);
         run.setStartTime(at);
@@ -277,11 +266,11 @@ class OperationsTest {
     void jobsApi_listsJobs_andShowsOne() throws Exception {
         mockMvc.perform(get("/api/jobs"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[?(@.jobCode == 'BlockingJob')].enabled").value(true));
+                .andExpect(jsonPath("$[?(@.jobName == 'BlockingJob')].enabled").value(true));
         mockMvc.perform(get("/api/jobs/{code}", "RetentionJob"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.jobCode").value("RetentionJob"))
-                .andExpect(jsonPath("$.definition").doesNotExist());
+                .andExpect(jsonPath("$.jobName").value("RetentionJob"))
+                .andExpect(jsonPath("$.definition.factory").value("retentionJob"));
         mockMvc.perform(get("/api/jobs/{code}/validate", "RetentionJob"))
                 .andExpect(jsonPath("$.valid").value(true));
         mockMvc.perform(get("/api/jobs/{code}", "NoSuchJob")).andExpect(status().isNotFound());
@@ -304,16 +293,16 @@ class OperationsTest {
 
     /** A RUNNING run of RetentionJob that node "node-b" started, last stamped at {@code heartbeat}. */
     private Long runOnAnotherNode(OffsetDateTime heartbeat) {
-        Long jobId = jobRepository.findByCode("RetentionJob").orElseThrow().getId();
+        String jobName = "RetentionJob";
         JobInstance run = new JobInstance();
-        run.setJobId(jobId);
+        run.setJobName(jobName);
         run.setStatus(RunStatus.RUNNING);
         run.setTriggerSource(RunTrigger.SCHEDULE);
         run.setStartTime(Instant.now());
         run.setNodeId("node-b");
         run = jobInstanceRepository.save(run);
         jdbc.update("UPDATE job_instance SET heartbeat_at = ? WHERE id = ?", heartbeat, run.getId());
-        jdbc.update("UPDATE job SET running_instance_id = ? WHERE id = ?", run.getId(), jobId);
+        jdbc.update("INSERT INTO job_lock (job_name, run_id, claimed_at) VALUES (?, ?, CURRENT_TIMESTAMP)", jobName, run.getId());
         return run.getId();
     }
 
@@ -324,19 +313,19 @@ class OperationsTest {
     @Test
     void aRunOfAnotherLiveNode_isLeftAlone_untilItsHeartbeatStops() throws Exception {
         Long runId = runOnAnotherNode(OffsetDateTime.now());
-        Long jobId = jobRepository.findByCode("RetentionJob").orElseThrow().getId();
+        String jobName = "RetentionJob";
 
         assertThat(sweeper.sweep()).isZero();
         assertThat(jobInstanceRepository.findById(runId).orElseThrow().getStatus()).isEqualTo(RunStatus.RUNNING);
         mockMvc.perform(post("/api/runs/{id}/resume", runId))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.detail").value("Run " + runId + " cannot be resumed: it is still running on node node-b"));
-        assertThat(runs.runningRunId(jobId)).contains(runId);
+        assertThat(runs.runningRunId(jobName)).contains(runId);
 
         stopHeartbeat(runId);
         assertThat(sweeper.sweep()).isEqualTo(1);
         assertThat(jobInstanceRepository.findById(runId).orElseThrow().getStatus()).isEqualTo(RunStatus.FAILED);
-        assertThat(runs.runningRunId(jobId)).isEmpty();
+        assertThat(runs.runningRunId(jobName)).isEmpty();
     }
 
     @Test

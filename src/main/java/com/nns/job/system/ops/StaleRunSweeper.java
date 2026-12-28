@@ -85,7 +85,7 @@ public class StaleRunSweeper {
         for (RunControl run : activeRuns.all()) {
             if (Duration.between(run.startedAt(), now).compareTo(max) > 0
                     && run.cancel("It ran longer than job-system.runs.max-duration (" + max + ")")) {
-                log.warn("Run {} of job '{}' ran longer than {}; cancelled", run.runId(), run.jobCode(), max);
+                log.warn("Run {} of job '{}' ran longer than {}; cancelled", run.runId(), run.jobName(), max);
                 handled++;
             }
         }

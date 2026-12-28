@@ -1,3 +1,0 @@
-jobCode: e3_incremental
-source: {connectionRef: crm, table: crm.contacts_a, keyColumn: id}
-destination: {connectionRef: warehouse, table: dw.contacts_a}

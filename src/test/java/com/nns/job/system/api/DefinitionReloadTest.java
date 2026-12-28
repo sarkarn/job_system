@@ -2,7 +2,6 @@ package com.nns.job.system.api;
 
 import com.nns.job.system.core.DefinitionSnapshots;
 import com.nns.job.system.core.JobRunner;
-import com.nns.job.system.db.repository.JobRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -37,25 +36,26 @@ class DefinitionReloadTest {
         try {
             DIR = Files.createTempDirectory("job-defs");
             Files.createDirectories(DIR.resolve("jobs"));
-            write("connections.yml", """
-                    crm:
-                      type: postgres
-                      config: {jdbcUrl: "jdbc:postgresql://nowhere:5432/crm", username: u, password: {secret: crm-pw}}
+            write("connections.json", """
+                    {"crm": {"type": "postgres",
+                             "config": {"jdbcUrl": "jdbc:postgresql://nowhere:5432/crm", "username": "u",
+                                        "password": {"secret": "crm-pw"}}}}
                     """);
-            write("job-types.yml", """
-                    POSTGRES_TO_POSTGRES: {source: postgres, destination: postgres}
+            write("job_types.json", """
+                    {"POSTGRES_TO_POSTGRES": {"source": "postgres", "destination": "postgres"}}
                     """);
-            write("templates.yml", "{}\n");
-            write("jobs/a.yml", job("r5_a", "crm.a"));
+            write("templates.json", "{}\n");
+            write("jobs/a.json", job("r5_a", "crm.a", ""));
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
         }
     }
 
-    static String job(String code, String table) {
-        return "jobCode: " + code + "\n"
-                + "source: {connectionRef: crm, table: " + table + ", keyColumn: id}\n"
-                + "destination: {connectionRef: crm, table: dw.out, keyColumns: [id]}\n";
+    static String job(String name, String table, String more) {
+        return "{\"jobName\": \"" + name + "\",\n"
+                + " \"source\": {\"connectionRef\": \"crm\", \"table\": \"" + table + "\", \"keyColumn\": \"id\"},\n"
+                + " \"destination\": {\"connectionRef\": \"crm\", \"table\": \"dw.out\", \"keyColumns\": [\"id\"]}"
+                + more + "}\n";
     }
 
     static void write(String file, String content) throws IOException {
@@ -72,37 +72,40 @@ class DefinitionReloadTest {
     @Autowired
     JobRunner runner;
     @Autowired
-    JobRepository jobRepository;
-    @Autowired
     DefinitionSnapshots snapshots;
 
     @Test
     void reload_addsChangesAndRemovesJobs_andAnInvalidSetChangesNothing() throws Exception {
         String before = DefinitionSnapshots.hash(runner.jobFactory("r5_a").orElseThrow());
 
-        write("jobs/a.yml", job("r5_a", "crm.a_v2"));
-        write("jobs/b.yml", job("r5_b", "crm.b") + "schedule: {cron: \"0 0 3 * * *\", enabledEnvironments: [prod]}\n");
+        write("jobs/a.json", job("r5_a", "crm.a_v2", ""));
+        write("jobs/b.json", job("r5_b", "crm.b",
+                ",\n \"schedule\": {\"cron\": \"0 0 3 * * *\", \"enabledEnvironments\": [\"prod\"]}"));
         mockMvc.perform(post("/api/definitions/reload"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.added[0]").value("r5_b"))
                 .andExpect(jsonPath("$.changed[0]").value("r5_a"))
                 .andExpect(jsonPath("$.removed").isEmpty());
-        assertThat(jobRepository.findByCode("r5_b")).isPresent();
         mockMvc.perform(get("/api/jobs/{code}", "r5_b"))
                 .andExpect(jsonPath("$.schedule.cron").value("0 0 3 * * *"))
                 .andExpect(jsonPath("$.definition.destination.connectionRef").value("crm"));
         assertThat(DefinitionSnapshots.hash(runner.jobFactory("r5_a").orElseThrow())).isNotEqualTo(before);
 
         // A broken file: 422 listing the problem, and the jobs in use stay as they were.
-        write("jobs/c.yml", "jobCode: r5_c\nsource: {connectionRef: nowhere, table: x}\ndestination: {connectionRef: crm, table: y}\n");
-        Files.delete(DIR.resolve("jobs/b.yml"));
+        write("jobs/c.json", "{\"jobName\": \"r5_c\", \"source\": {\"connectionRef\": \"nowhere\", \"table\": \"x\"},"
+                + " \"destination\": {\"connectionRef\": \"crm\", \"table\": \"y\"}}");
+        write("jobs/d.json", "{\"jobName\": \"r5_d\", \"factory\": \"nope\"}");
+        Files.delete(DIR.resolve("jobs/b.json"));
         mockMvc.perform(post("/api/definitions/reload"))
                 .andExpect(status().isUnprocessableContent())
-                .andExpect(jsonPath("$.problems", hasItem(containsString("r5_c"))));
+                .andExpect(jsonPath("$.problems", hasItem(containsString("r5_c"))))
+                .andExpect(jsonPath("$.problems", hasItem(
+                        "jobs/d.json (job 'r5_d'): factory: no TaskFactory bean named 'nope' (available: [testJobFactory])")));
         assertThat(runner.jobFactory("r5_b")).isPresent();
         assertThat(runner.jobFactory("r5_c")).isEmpty();
 
-        Files.delete(DIR.resolve("jobs/c.yml"));
+        Files.delete(DIR.resolve("jobs/c.json"));
+        Files.delete(DIR.resolve("jobs/d.json"));
         mockMvc.perform(post("/api/definitions/reload"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.removed[0]").value("r5_b"));
@@ -117,7 +120,7 @@ class DefinitionReloadTest {
 
         assertThat(snapshots.record(job)).isEqualTo(hash).hasSize(64);
         assertThat(snapshots.find(hash)).hasValueSatisfying(definition ->
-                assertThat(definition).containsEntry("jobCode", "r5_a").containsKey("source"));
+                assertThat(definition).containsEntry("jobName", "r5_a").containsKey("source"));
         assertThat(snapshots.find("0".repeat(64))).isEmpty();
     }
 }

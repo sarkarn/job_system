@@ -8,7 +8,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * Converts parsed YAML (maps and lists) into typed config records. Strict: an unknown key is an
+ * Converts parsed JSON (maps and lists) into typed config records. Strict: an unknown key is an
  * error, so a misspelt setting fails at startup instead of being ignored. Errors become
  * IllegalArgumentExceptions that name the field ("pagination.pageParam: ...").
  */

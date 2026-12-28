@@ -1,4 +1,0 @@
-jobCode: rest_incremental_without_watermark
-source: {connectionRef: orders_api, path: /orders}
-destination: {connectionRef: warehouse_pg, table: orders, keyColumns: [id]}
-incremental: {field: updated_at, initial: "2000-01-01"}

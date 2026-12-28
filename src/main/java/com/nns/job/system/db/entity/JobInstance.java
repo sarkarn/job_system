@@ -23,8 +23,9 @@ public class JobInstance {
     @Column(name = "id")
     private Long id;
 
-    @Column(name = "JOB_ID", nullable = false)
-    private Long jobId;
+    /** The job's jobName, from its definition file. */
+    @Column(name = "JOB_NAME", nullable = false, length = 100)
+    private String jobName;
 
     @Enumerated(EnumType.STRING)
     @JdbcTypeCode(SqlTypes.VARCHAR)

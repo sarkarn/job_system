@@ -36,7 +36,7 @@ public class JobMetrics implements RunListener {
 
     @Override
     public void runFinished(JobFactory job, JobInstance run) {
-        String code = job.jobCode();
+        String code = job.jobName();
         String status = run.getStatus().name();
         String trigger = run.getTriggerSource() + (run.isDryRun() ? "_DRY_RUN" : "");
         Counter.builder("job.runs").description("Finished runs")
@@ -55,9 +55,9 @@ public class JobMetrics implements RunListener {
     }
 
     @Override
-    public void retrying(String jobCode, Throwable error) {
+    public void retrying(String jobName, Throwable error) {
         Counter.builder("job.retries").description("Tasks, page reads and batch writes tried again")
-                .tags("job", jobCode).register(registry).increment();
+                .tags("job", jobName).register(registry).increment();
     }
 
     private void records(String code, String outcome, long count) {

@@ -21,15 +21,15 @@ public record EndpointDefinition(String connectionRef, Map<String, Object> optio
 
     /** Written back in the shape it is read from: connectionRef next to the options. */
     @JsonValue
-    Map<String, Object> toYaml() {
-        Map<String, Object> yaml = new LinkedHashMap<>();
-        yaml.put("connectionRef", connectionRef);
-        yaml.putAll(options);
-        return yaml;
+    Map<String, Object> toMap() {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("connectionRef", connectionRef);
+        map.putAll(options);
+        return map;
     }
 
     @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    static EndpointDefinition fromYaml(Map<String, Object> raw) {
+    static EndpointDefinition fromMap(Map<String, Object> raw) {
         Map<String, Object> options = new LinkedHashMap<>(raw);
         Object ref = options.remove("connectionRef");
         if (ref != null && !(ref instanceof String)) {

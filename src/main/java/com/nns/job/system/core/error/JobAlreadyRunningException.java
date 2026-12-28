@@ -5,8 +5,8 @@ public class JobAlreadyRunningException extends RuntimeException {
 
     private final Long runningRunId;
 
-    public JobAlreadyRunningException(String jobCode, Long runningRunId) {
-        super("Job '" + jobCode + "' is already running" + (runningRunId == null ? "" : " (run " + runningRunId + ")"));
+    public JobAlreadyRunningException(String jobName, Long runningRunId) {
+        super("Job '" + jobName + "' is already running" + (runningRunId == null ? "" : " (run " + runningRunId + ")"));
         this.runningRunId = runningRunId;
     }
 

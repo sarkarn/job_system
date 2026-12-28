@@ -5,7 +5,7 @@ import com.nns.job.system.core.breaker.CircuitBreakerOverride;
 import java.util.Map;
 
 /**
- * A named endpoint from connections.yml. {@code config} may hold secret references
+ * A named endpoint from connections.json. {@code config} may hold secret references
  * ({@code {secret: name}}); they are resolved only when a run opens the connection.
  *
  * @param circuitBreaker this connection's circuit breaker settings, over job-system.circuit-breaker.*; may be null
@@ -24,7 +24,7 @@ public record ConnectionDefinition(String name, String type, String description,
         config = config == null ? Map.of() : java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(config));
     }
 
-    /** The YAML form, without the name (which is the map key). */
-    record Yaml(String type, String description, Map<String, Object> config, CircuitBreakerOverride circuitBreaker) {
+    /** The form in connections.json, without the name (which is the map key). */
+    record Json(String type, String description, Map<String, Object> config, CircuitBreakerOverride circuitBreaker) {
     }
 }

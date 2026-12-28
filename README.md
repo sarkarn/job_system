@@ -22,9 +22,29 @@ The database connection can be overridden with `JOB_DB_URL`, `JOB_DB_USERNAME` a
 Task retries, the task thread pool and the environment name recorded on each run are set with the `job-system.*` properties in `application.properties`.
 
 # Defining a job
-Implement `JobFactory` as a Spring bean. Its `createTasks()` returns new `Task` objects for each run; the tasks run in parallel on a shared thread pool.
-A JOB row is created for the job at startup if there isn't one; set `JOB.IS_ACTIVE` to `N` to switch it off.
-See `exec/TestJobFactory` for an example.
+Every job is defined in a JSON file; the database holds runs, not jobs. Definitions are read from `job-system.definitions.location` (env `JOB_DEFINITIONS`, default `classpath:job-definitions/`), in the same layout as the Python function app:
+
+```
+connections.json            named connections: type, config, circuitBreaker
+templates.json              reusable settings, merged under a job
+job_types.json              source type + destination type -> default template
+jobs/*.json                 one job per file, or {"jobs": [...]}
+environments/<env>.json     overrides of "connections" and "jobs" for one environment
+```
+
+Every job has a `jobName` (letters, digits, `_` and `-`; used in the API path and stored on its runs), and may have a `description`, `enabled` (default `true`; a disabled job answers 409), a `schedule` and a `notification`. A job is either a pipeline job (a `source` and a `destination`, see below) or a Java job (a `factory`).
+
+## Java jobs
+For work that is not a pipeline, implement `TaskFactory` as a Spring bean and name the bean in the job's file. Its `createTasks()` returns new `Task` objects for each run; the tasks run in parallel on a shared thread pool. A bean that no file names never runs. See `exec/TestJobFactory` and `job-definitions/jobs/test_job.json`:
+
+```json
+{
+  "jobName": "TestJob",
+  "description": "Sample Java job: ten tasks that each log a line",
+  "enabled": true,
+  "factory": "testJobFactory"
+}
+```
 
 A task returns a `JobTaskResult`. Tasks that process records report how many they read, loaded and failed (`JobTaskResult.records(read, loaded, failed)`); failed records make the task and its job `PARTIAL`.
 
@@ -34,124 +54,146 @@ When a task throws, the class of the exception decides what happens:
 - `RecordRejectedException`: meant to be caught by the task, which counts the record as failed and carries on.
 - Anything else is retried unless `job-system.task.retry-unclassified=false`.
 
-The default retry policy comes from `job-system.task.*`; a job can override it with `JobFactory.retryPolicy()`.
+The default retry policy comes from `job-system.task.*`; a Java job can override it with `TaskFactory.retryPolicy()`.
 To keep calls to a shared system under a limit, take a limiter from `RateLimiterRegistry.forKey(name, perMinute)` and call `acquire()` before each call.
 
-`POST /api/jobs/{jobCode}/runs` starts the job and answers **202** at once, with `Location: /api/runs/{id}`. `GET /api/runs/{id}` shows the run: status (`RUNNING`, then `SUCCEEDED`, `PARTIAL`, `FAILED` or `CANCELLED`), record counts (updated while it runs) and its tasks. Times are UTC.
-Starting returns 404 for an unknown job, 409 for an inactive job or one that is already running (with the running run's id), and 503 if too many runs are waiting to start.
+`POST /api/jobs/{jobName}/runs` starts the job and answers **202** at once, with `Location: /api/runs/{id}`. `GET /api/runs/{id}` shows the run: status (`RUNNING`, then `SUCCEEDED`, `PARTIAL`, `FAILED` or `CANCELLED`), record counts (updated while it runs) and its tasks. Times are UTC.
+Starting returns 404 for an unknown job, 409 for a disabled job or one that is already running (with the running run's id), and 503 if too many runs are waiting to start.
 
-# Pipeline jobs in YAML
-A job that copies records from a REST API (or a Postgres table) into Postgres needs no Java: add a YAML file.
-Definitions are read from `job-system.definitions.location` (env `JOB_DEFINITIONS`, default `classpath:job-definitions/`):
+# Pipeline jobs
+A job that copies records from a REST API, a Postgres table or files into Postgres or a REST API needs no Java: add a JSON file.
 
+```json
+{
+  "customers_api": {
+    "type": "rest_api",
+    "description": "Customer master API",
+    "config": {
+      "baseUrl": "${CUSTOMERS_API_URL}",
+      "auth": {"type": "api_key", "header": "x-api-key", "value": {"secret": "customers-api-key"}}
+    }
+  },
+  "warehouse_pg": {
+    "type": "postgres",
+    "config": {
+      "jdbcUrl": "jdbc:postgresql://localhost:5434/warehouse",
+      "username": "etl",
+      "password": {"secret": "warehouse-pg-password"}
+    }
+  }
+}
 ```
-connections.yml            # named connections: type and config
-templates.yml              # reusable settings, merged under a job
-job-types.yml              # source type + destination type -> default template
-jobs/*.yml                 # one job per file
-environments/<env>.yml     # overrides of `connections` and `jobs` for one environment
-```
+*connections.json*
 
-```yaml
-# connections.yml
-customers_api:
-  type: rest_api
-  config:
-    baseUrl: ${CUSTOMERS_API_URL}
-    auth: {type: api_key, header: x-api-key, value: {secret: customers-api-key}}
-warehouse_pg:
-  type: postgres
-  config: {jdbcUrl: "jdbc:postgresql://localhost:5434/warehouse", username: etl, password: {secret: warehouse-pg-password}}
+```json
+{
+  "jobName": "customers",
+  "description": "Customers from the Customer API into public.customers",
+  "enabled": true,
+  "source": {
+    "connectionRef": "customers_api",
+    "path": "/customers",
+    "recordsPath": "data",
+    "pagination": {"type": "page_number", "sizeParam": "page_size", "totalPagesPath": "total_pages"}
+  },
+  "destination": {
+    "connectionRef": "warehouse_pg",
+    "table": "public.customers",
+    "keyColumns": ["customer_id"]
+  },
+  "transform": {
+    "mapping": {
+      "customer_id": {"path": "id", "transform": "int"},
+      "email": {"path": "email", "transform": ["strip", "lower", "none_if_empty"]},
+      "city": {"path": "address.city", "default": "unknown"}
+    },
+    "required": ["customer_id", "email"]
+  },
+  "performance": {"pageSize": 500, "maxAttempts": 4, "backoffSeconds": [1, 2, 4], "rateLimitPerMinute": 600}
+}
 ```
+*jobs/customers.json*
 
-```yaml
-# jobs/customers.yml
-jobCode: customers
-source:
-  connectionRef: customers_api
-  path: /customers
-  recordsPath: data
-  pagination: {type: page_number, sizeParam: page_size, totalPagesPath: total_pages}
-destination:
-  connectionRef: warehouse_pg
-  table: public.customers
-  keyColumns: [customer_id]          # mode: upsert (default) or insert
-transform:
-  mapping:
-    customer_id: {path: id, transform: int}
-    email: {path: email, transform: [strip, lower, none_if_empty]}
-    city: {path: address.city, default: unknown}
-  required: [customer_id, email]
-performance: {pageSize: 500, maxAttempts: 4, backoffSeconds: [1, 2, 4], rateLimitPerMinute: 600}
+```json
+{
+  "connections": {"customers_api": {"config": {"baseUrl": "https://customers-dev.example.com"}}},
+  "jobs": {"customers": {"performance": {"pageSize": 100}, "enabled": false}}
+}
 ```
+*environments/dev.json*
 
-- Settings are merged in this order, later wins: job type's default template (or the job's `templates`), the job file, then `environments/<job-system.environment>.yml`.
-- `${name}` is filled from Spring properties or environment variables. `{secret: name}` is read from property `secret.<name>` or env `SECRET_<NAME>` (`customers-api-key` -> `SECRET_CUSTOMERS_API_KEY`) when a run starts.
+- `destination.mode` is `upsert` (the default, on `keyColumns`) or `insert`.
+- Settings are merged in this order, later wins: job type's default template (or the job's `templates`), the job file, then `environments/<job-system.environment>.json`. Environment overrides apply to Java jobs too (for example `"enabled": false`).
+- `${name}` is filled from Spring properties or environment variables. `{"secret": "name"}` is read from property `secret.<name>` or env `SECRET_<NAME>` (`customers-api-key` -> `SECRET_CUSTOMERS_API_KEY`) when a run starts.
 - Connectors: `rest_api` source (pagination `none`, `page_number`, `next_link`; auth `none`, `api_key`, `bearer`, `basic`, `oauth2_client_credentials`), `postgres` source (keyset paging on `keyColumn`), `file` source, `postgres` destination and `rest_api` destination (below).
 - Error messages about a record name the field and the kind of value (`cannot convert text (9 chars) to int`), never the value itself.
 - Transforms: `strip, lower, upper, none_if_empty, string, int, decimal, bool, json, timestamp`.
 - A record missing a `required` column is counted as failed and the run ends `PARTIAL`.
 - For logic that config can't express, set `transform.hook` to the name of a `RecordHook` bean (per record; return `null` to skip it), or `handler` to the name of a bean extending `GenericHandler` (override `extract`, `transform` or `load`).
-- Mistakes in any definition stop the application at startup, with a message per problem naming the file, job and field.
+- Mistakes in any definition (bad JSON, a repeated key, an unknown field, connection or `factory` bean) stop the application at startup, with a message per problem naming the file, job and field.
 - `./gradlew test` runs the Postgres tests with Testcontainers when Docker is available and skips them otherwise.
 - `POST /api/definitions/reload` reads every definition again and starts using them without a restart, all or nothing: if any definition is wrong it answers 422 with every problem and nothing changes. Runs in progress finish with the definition they started with; schedules are registered again. The answer lists the jobs added, removed and changed.
-- Each run records the definition it used (`definition_hash`); `GET /api/runs/{id}/definition` shows it, masked as in `/api/jobs/{code}`. A definition is stored once however many runs use it.
+- Each run records the definition it used (`definition_hash`); `GET /api/runs/{id}/definition` shows it, masked as in `/api/jobs/{jobName}`. A definition is stored once however many runs use it.
 
 ## Files and REST destinations
 
-```yaml
-# connections.yml
-drop_folder:
-  type: file
-  config: {directory: /data/incoming}       # one folder; files in sub-folders are not read
-orders_api:
-  type: rest_api
-  config: {baseUrl: https://orders.example.com, auth: {type: bearer, token: {secret: orders-token}}}
+```json
+{
+  "drop_folder": {"type": "file", "config": {"directory": "/data/incoming"}},
+  "orders_api": {
+    "type": "rest_api",
+    "config": {"baseUrl": "https://orders.example.com", "auth": {"type": "bearer", "token": {"secret": "orders-token"}}}
+  }
+}
+```
+*connections.json*
+
+```json
+{
+  "source": {
+    "connectionRef": "drop_folder",
+    "path": "customers_*.csv",
+    "format": "csv",
+    "delimiter": ",",
+    "fileInfo": true
+  },
+  "destination": {
+    "connectionRef": "orders_api",
+    "path": "/customers/{{customer_id}}",
+    "method": "PUT",
+    "mode": "record"
+  }
+}
 ```
 
-```yaml
-source:
-  connectionRef: drop_folder
-  path: "customers_*.csv"     # a file name or glob; matching files are read in name order
-  format: csv                 # csv | excel; by default from the extension
-  delimiter: ","              # csv; also header (true), encoding (UTF-8)
-  sheet: Customers            # excel: default the first sheet; its first non-empty row names the columns
-  maxFileSizeMb: 50           # excel files are read into memory
-  fileInfo: true              # adds _file and _row to each record
-destination:
-  connectionRef: orders_api
-  path: /customers/{{customer_id}}   # {{field}} is filled from the row (record mode only)
-  method: PUT                 # POST (default), PUT or PATCH
-  mode: record                # record: one request per row; batch: one request per page
-  wrapIn: items               # batch: send {"items": [...]} instead of a bare array
-```
-
+- File source: `directory` is one folder; files in sub-folders are not read. `path` is a file name or glob; matching files are read in name order. `format` is `csv` or `excel` (by default from the extension). CSV also takes `delimiter` (`,`), `header` (`true`) and `encoding` (`UTF-8`). Excel takes `sheet` (default the first; its first non-empty row names the columns), and files are read into memory, up to `maxFileSizeMb` (50). `fileInfo: true` adds `_file` and `_row` to each record.
+- REST destination: `method` is `POST` (default), `PUT` or `PATCH`. `mode` is `record` (one request per row; `{{field}}` in `path` is filled from the row) or `batch` (one request per page; `wrapIn: "items"` sends `{"items": [...]}` instead of a bare array).
 - A file run's progress is the file and row it reached, so a resumed run carries on there. With `incremental`, rows at or below the watermark are skipped.
 - REST destination: a 4xx answer to a row (400, 404, 409, 422, ...) fails that row and the run goes on; 401, 403 and 405 fail the run; 408, 429, 5xx and network errors are retried. In batch mode a refused request fails every row of the batch. A retried request carries on at the row that failed, but a resumed run sends its last page again, so prefer an idempotent `PUT` (or an API that ignores duplicates) to `POST`. The error names the status, method and path as written (`HTTP 422 from PUT /customers/{{customer_id}}`), never the response body.
 
 ## Replaying failed records
 
-`POST /api/runs/{id}/replay` (202) starts a run that processes again only the records the run failed, read from `JOB_WRITE_LOG`, with the job's current transform and destination. Fix the cause first (the data upstream, a mapping, the destination), then replay. The job needs `tracking: {logPayloads: true}`, since only then is the data of a failed record kept. A replay never moves the watermark and cannot be resumed; replay the original run again instead. It answers 409 if the run has not finished, was a dry run, or logged no failed records with their data.
+`POST /api/runs/{id}/replay` (202) starts a run that processes again only the records the run failed, read from `JOB_WRITE_LOG`, with the job's current transform and destination. Fix the cause first (the data upstream, a mapping, the destination), then replay. The job needs `"tracking": {"logPayloads": true}`, since only then is the data of a failed record kept. A replay never moves the watermark and cannot be resumed; replay the original run again instead. It answers 409 if the run has not finished, was a dry run, or logged no failed records with their data.
 
 ## Incremental loads, failures and re-runs
 
-```yaml
-incremental: {field: updated_at, type: timestamp, initial: "2000-01-01T00:00:00Z"}   # type: timestamp | number | string
-source:
-  params: {updated_since: "{{watermark}}"}     # REST: the watermark goes where the API wants it
-errorHandling:
-  strategy: continue_on_error                  # or fail_fast
-  maxFailedRecords: 100                        # optional
-  watermarkPolicy: hold_on_failure             # or advance_past_failures
-tracking: {writeLogScope: batch, logPayloads: false}   # writeLogScope: none | batch | record
+```json
+{
+  "incremental": {"field": "updated_at", "type": "timestamp", "initial": "2000-01-01T00:00:00Z"},
+  "source": {"params": {"updated_since": "{{watermark}}"}},
+  "errorHandling": {"strategy": "continue_on_error", "maxFailedRecords": 100, "watermarkPolicy": "hold_on_failure"},
+  "tracking": {"writeLogScope": "batch", "logPayloads": false}
+}
 ```
 
+- `incremental.type` is `timestamp`, `number` or `string`. A REST source puts `{{watermark}}` where its API wants it.
+- `errorHandling.strategy` is `continue_on_error` or `fail_fast`; `maxFailedRecords` is optional; `watermarkPolicy` is `hold_on_failure` or `advance_past_failures`. `tracking.writeLogScope` is `none`, `batch` or `record`.
 - Each run reads records whose `field` is greater than the last successful run's watermark (the highest value it loaded), or `initial` the first time. A Postgres source filters on the column itself.
 - With `hold_on_failure`, a run with failed records leaves the watermark where it was, so the next run reads them again. A `FAILED` run or a dry run never moves it.
 - If the database refuses a batch because of bad data, the batch is written again row by row: good rows are kept, bad rows are counted as failed.
 - Every failed record is written to `JOB_WRITE_LOG` with its stage (`TRANSFORM` or `LOAD`), record key (`transform.recordKeyPath`, default `id`) and error. Source data is stored only with `logPayloads: true`.
-- `POST /api/jobs/{code}/runs` takes an optional body: `{"overrides": {"dryRun": true}}` reads and transforms without writing anything; `{"overrides": {"watermark": "2026-01-01T00:00:00Z"}}` starts from another watermark.
-- After each page the run's progress is saved. `POST /api/runs/{runId}/resume` starts a new run that carries on from where a failed run stopped. Only the job's latest run can be resumed; use `mode: upsert` so the page that was in progress is not written twice.
+- `POST /api/jobs/{jobName}/runs` takes an optional body: `{"overrides": {"dryRun": true}}` reads and transforms without writing anything; `{"overrides": {"watermark": "2026-01-01T00:00:00Z"}}` starts from another watermark.
+- After each page the run's progress is saved. `POST /api/runs/{runId}/resume` starts a new run that carries on from where a failed run stopped. Only the job's latest run can be resumed; use `"mode": "upsert"` so the page that was in progress is not written twice.
 
 
 
@@ -162,10 +204,10 @@ tracking: {writeLogScope: batch, logPayloads: false}   # writeLogScope: none | b
 | Request | What it does |
 |---|---|
 | `GET /api/jobs` | Every job: type, enabled, schedule, the run in progress, the last run |
-| `GET /api/jobs/{code}` | One job, with its definition after templates and environment overrides. Credentials are masked; secret references (`{secret: name}`) are shown as written |
-| `GET /api/jobs/{code}/validate` | Reads the definitions from disk again and lists what would stop this job loading at the next restart |
-| `GET /api/jobs/{code}/runs?limit=20` | The job's latest runs, newest first |
-| `POST /api/jobs/{code}/runs` | Starts a run (202) |
+| `GET /api/jobs/{jobName}` | One job, with its definition after templates and environment overrides. Credentials are masked; secret references (`{secret: name}`) are shown as written |
+| `GET /api/jobs/{jobName}/validate` | Reads the definitions from disk again and lists what would stop this job loading at the next restart |
+| `GET /api/jobs/{jobName}/runs?limit=20` | The job's latest runs, newest first |
+| `POST /api/jobs/{jobName}/runs` | Starts a run (202) |
 | `GET /api/runs/{id}` | A run and its tasks |
 | `GET /api/runs/{id}/failures?limit=100` | The run's failed records from `JOB_WRITE_LOG` |
 | `POST /api/runs/{id}/resume` | Starts a run that carries on from a `FAILED` or `CANCELLED` run (202) |
@@ -178,22 +220,22 @@ A job runs once at a time. Cancelling interrupts the run's tasks: they stop at t
 
 ## Schedules and notifications
 
-```yaml
-schedule:
-  cron: "0 0 2 * * *"              # Spring cron (second minute hour day month weekday), UTC
-  enabledEnvironments: [dev, prod] # runs on its schedule only in these environments
-notification:
-  on: [PARTIAL, FAILED]            # the default
-  to: [data-owners@example.com]
-  subject: Customer load           # optional; the job code otherwise
+```json
+{
+  "schedule": {"cron": "0 0 2 * * *", "enabled": true, "enabledEnvironments": ["dev", "prod"]},
+  "notification": {"on": ["PARTIAL", "FAILED"], "to": ["data-owners@example.com"], "subject": "Customer load"}
+}
 ```
+
+- `cron` is Spring cron (second minute hour day month weekday), in UTC. The job runs on its schedule only in `enabledEnvironments`, and not at all with `"enabled": false` (it can still be started through the API).
+- `notification.on` defaults to `PARTIAL` and `FAILED`; `subject` defaults to the job name.
 
 A schedule that fires while the job is still running is skipped with a warning. `JOB_SCHEDULING_ENABLED=false` turns all schedules off.
 Notifications are sent by email when `SPRING_MAIL_HOST` is set (with `SPRING_MAIL_PORT`, `SPRING_MAIL_USERNAME`, `SPRING_MAIL_PASSWORD`, and `JOB_MAIL_FROM` for the sender), and only logged otherwise. Failed records are attached as CSV: page, stage, record key and error, never source data. Dry runs don't notify. A notification that cannot be sent is logged and does not change the run.
 
 ## Housekeeping
 
-- Runs share a bounded pool: `job-system.runs.max-concurrent` (4) run at once and `job-system.runs.queue-capacity` (100) can wait. A waiting run already shows as `RUNNING` (its job is claimed) and can be cancelled.
+- Runs share a bounded pool: `job-system.runs.max-concurrent` (4) run at once and `job-system.runs.queue-capacity` (100) can wait. A waiting run already shows as `RUNNING` (its job is claimed in `JOB_LOCK`) and can be cancelled.
 - Every `job-system.runs.sweep-interval` (1m), and at startup, runs left `RUNNING` by a stopped or crashed application are marked `FAILED` (they can then be resumed), and runs going longer than `job-system.runs.max-duration` (6h, counted from the start request, so time spent waiting counts) are cancelled. Stopping the application cancels the runs in progress; they record `CANCELLED` and can be resumed.
 - At 03:30 UTC (`job-system.retention.cron`; `-` turns it off), finished runs older than `job-system.retention.keep` (90d) are deleted with their tasks and write log. Each job's latest run, latest non-dry run and latest run that set a watermark are always kept.
 
@@ -209,18 +251,24 @@ Several copies of the application can share one database.
 
 Each source connection has a circuit breaker, shared by every job that reads from it. When at least half (`failureRateThreshold`, 50) of its recent page reads (`slidingWindowSize`, 20; once `minimumCalls`, 10, have been made) failed with a transient error (network, timeout, 429, 5xx), the breaker opens: reads from that connection fail at once, without calling it, for `waitInOpenState` (60s), then one trial read decides whether it closes again. A failing read is retried as usual, so a run waits for the breaker or fails once its attempts are used up. Errors in the data do not count, and replays do not use the breaker.
 
-Defaults are `job-system.circuit-breaker.*` (`enabled`, `failure-rate-threshold`, `minimum-calls`, `sliding-window-size`, `wait-in-open-state`); a connection can set its own:
+Defaults are `job-system.circuit-breaker.*` (`enabled`, `failure-rate-threshold`, `minimum-calls`, `sliding-window-size`, `wait-in-open-state`); a connection can set its own in connections.json:
 
-```yaml
-customers_api:
-  type: rest_api
-  circuitBreaker: {failureRateThreshold: 80, minimumCalls: 5, slidingWindowSize: 10, waitSeconds: 120}   # or {enabled: false}
+```json
+{
+  "customers_api": {
+    "type": "rest_api",
+    "circuitBreaker": {"failureRateThreshold": 80, "minimumCalls": 5, "slidingWindowSize": 10, "waitSeconds": 120},
+    "config": {"baseUrl": "https://customers.example.com"}
+  }
+}
 ```
+
+`"circuitBreaker": {"enabled": false}` turns it off for that connection.
 
 ## Monitoring
 
 - `/actuator/health`, `/actuator/info`, `/actuator/metrics`. Metrics: `job.runs` (job, status, trigger), `job.run.duration`, `job.records` (job, outcome), `job.retries`, `job.runs.active`.
-- Every log line written for a run shows `[jobCode:runId]`.
+- Every log line written for a run shows `[jobName:runId]`.
 
 # License
 This project is open source under the Licence MIT.

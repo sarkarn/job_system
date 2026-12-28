@@ -2,7 +2,6 @@ package com.nns.job.system.pipeline;
 
 import com.nns.job.system.db.entity.JobTaskInstance;
 import com.nns.job.system.service.JobInstanceService;
-import com.nns.job.system.service.JobService;
 import com.nns.job.system.service.JobTaskInstanceService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -22,20 +21,18 @@ public class JdbcPipelineTracker implements PipelineTracker {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""";
 
     private final JdbcTemplate jdbc;
-    private final JobService jobs;
     private final JobInstanceService runs;
     private final JobTaskInstanceService tasks;
 
-    public JdbcPipelineTracker(JdbcTemplate jdbc, JobService jobs, JobInstanceService runs, JobTaskInstanceService tasks) {
+    public JdbcPipelineTracker(JdbcTemplate jdbc, JobInstanceService runs, JobTaskInstanceService tasks) {
         this.jdbc = jdbc;
-        this.jobs = jobs;
         this.runs = runs;
         this.tasks = tasks;
     }
 
     @Override
-    public Optional<String> lastWatermark(String jobCode) {
-        return runs.lastWatermark(jobs.getByCode(jobCode).getId());
+    public Optional<String> lastWatermark(String jobName) {
+        return runs.lastWatermark(jobName);
     }
 
     @Override

@@ -9,7 +9,6 @@ import com.nns.job.system.core.RunTrigger;
 import com.nns.job.system.core.error.NonRetryableException;
 import com.nns.job.system.db.entity.JobInstance;
 import com.nns.job.system.db.repository.JobInstanceRepository;
-import com.nns.job.system.db.repository.JobRepository;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -120,8 +119,6 @@ class DataCorrectnessEndToEndTest {
     @Autowired
     JdbcTemplate appDb;
     @Autowired
-    JobRepository jobRepository;
-    @Autowired
     JobInstanceRepository jobInstanceRepository;
     @Autowired
     CrashOnce crashOnce;
@@ -161,8 +158,8 @@ class DataCorrectnessEndToEndTest {
         }
     }
 
-    private ResultActions run(String jobCode, String body) throws Exception {
-        var request = post("/api/jobs/{code}/runs", jobCode);
+    private ResultActions run(String jobName, String body) throws Exception {
+        var request = post("/api/jobs/{code}/runs", jobName);
         if (body != null) {
             request.contentType(MediaType.APPLICATION_JSON).content(body);
         }
@@ -259,7 +256,7 @@ class DataCorrectnessEndToEndTest {
 
         ApiRuns.finished(mockMvc, post("/api/runs/{id}/resume", failedRun))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.jobCode").value("e3_resumable"))
+                .andExpect(jsonPath("$.jobName").value("e3_resumable"))
                 .andExpect(jsonPath("$.status").value("SUCCEEDED"))
                 .andExpect(jsonPath("$.trigger").value("RESUME"))
                 .andExpect(jsonPath("$.resumedFromRunId").value(failedRun))
@@ -295,7 +292,7 @@ class DataCorrectnessEndToEndTest {
     @Test
     void anAbandonedRun_isMarkedFailed_andResumed() throws Exception {
         JobInstance abandoned = new JobInstance();
-        abandoned.setJobId(jobRepository.findByCode("e3_abandoned").orElseThrow().getId());
+        abandoned.setJobName("e3_abandoned");
         abandoned.setStatus(RunStatus.RUNNING);
         abandoned.setTriggerSource(RunTrigger.SCHEDULE);
         abandoned.setStartTime(Instant.now());
@@ -335,7 +332,7 @@ class DataCorrectnessEndToEndTest {
         // The run's definition is stored for audit.
         mockMvc.perform(get("/api/runs/{id}/definition", runId))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.definition.jobCode").value("e3_replay"))
+                .andExpect(jsonPath("$.definition.jobName").value("e3_replay"))
                 .andExpect(jsonPath("$.definition.tracking.logPayloads").value(true));
 
         // Replayed before the cause is fixed, the record fails again.

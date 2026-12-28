@@ -9,30 +9,32 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.env.PropertyResolver;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.ResourcePatternResolver;
-import org.yaml.snakeyaml.LoaderOptions;
-import org.yaml.snakeyaml.Yaml;
-import org.yaml.snakeyaml.constructor.SafeConstructor;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.*;
 
 /**
- * Loads pipeline job definitions from a folder (classpath or file system):
+ * Loads job definitions from JSON files in a folder (classpath or file system):
  *
  * <pre>
- *   connections.yml            name → {type, description, config}
- *   templates.yml              name → a partial job (optional)
- *   job-types.yml              TYPE → {source, destination, defaultTemplate, description} (optional)
- *   jobs/*.yml                 one job per file
- *   environments/&lt;env&gt;.yml    {connections: {name: overrides}, jobs: {jobCode: overrides}} (optional)
+ *   connections.json            name → {type, description, config, circuitBreaker}
+ *   templates.json              name → a partial job (optional)
+ *   job_types.json              TYPE → {source, destination, defaultTemplate, description} (optional)
+ *   jobs/*.json                 one job per file, or {"jobs": [...]}
+ *   environments/&lt;env&gt;.json    {"connections": {name: overrides}, "jobs": {jobName: overrides}} (optional)
  * </pre>
  *
- * A job is built by deep-merging, later wins: its templates → its job file → the environment's
- * overrides for it. Its templates are its own {@code templates} list if it has one, otherwise
- * its job type's {@code defaultTemplate}. Its job type is {@code jobType} if set, otherwise the
- * type in job-types.yml matching (source connection type, destination connection type).
- * {@code ${...}} placeholders in any string are resolved from the Spring environment.
+ * A job with a {@code factory} is written in Java: the factory names the TaskFactory bean that
+ * makes its tasks, and the file gives its name, description, enabled flag, schedule and
+ * notifications. Any other job is a pipeline job, built by deep-merging, later wins: its
+ * templates → its job file → the environment's overrides for it. Its templates are its own
+ * {@code templates} list if it has one, otherwise its job type's {@code defaultTemplate}. Its job
+ * type is {@code jobType} if set, otherwise the type in job_types.json matching (source connection
+ * type, destination connection type). {@code ${...}} placeholders in any string are resolved from
+ * the Spring environment.
  *
  * Every problem in every file is collected and reported together in one DefinitionException.
  */
@@ -44,9 +46,18 @@ public class DefinitionLoader {
     private final String environment;
     private final PropertyResolver placeholders;
     private final ConnectorRegistry connectors;
+    private final Set<String> taskFactories;
 
+    /** A loader that does not check the {@code factory} of Java jobs against the beans that exist. */
     public DefinitionLoader(ResourcePatternResolver resources, String location, String environment,
                             PropertyResolver placeholders, ConnectorRegistry connectors) {
+        this(resources, location, environment, placeholders, connectors, null);
+    }
+
+    /** @param taskFactories the names of the TaskFactory beans a Java job may name */
+    public DefinitionLoader(ResourcePatternResolver resources, String location, String environment,
+                            PropertyResolver placeholders, ConnectorRegistry connectors, Set<String> taskFactories) {
+        this.taskFactories = taskFactories == null ? null : new TreeSet<>(taskFactories);
         this.resources = resources;
         this.location = location.endsWith("/") ? location : location + "/";
         this.environment = environment;
@@ -54,51 +65,101 @@ public class DefinitionLoader {
         this.connectors = connectors;
     }
 
-    public List<ResolvedJob> load() {
-        Problems problems = new Problems();
+    /** A job written in Java, and the file it is defined in. */
+    public record JavaJob(JavaJobDefinition definition, String file) {
+    }
 
-        Map<String, Object> envFile = readMap("environments/" + environment + ".yml", problems);
+    /** Every job defined: pipeline jobs and Java jobs. */
+    public record Loaded(List<ResolvedJob> pipelineJobs, List<JavaJob> javaJobs) {
+    }
+
+    private static final JsonMapper JSON = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .build();
+
+    public Loaded load() {
+        Problems problems = new Problems();
+        String envFileName = "environments/" + environment + ".json";
+
+        Map<String, Object> envFile = readMap(envFileName, problems);
         Set<String> unknownEnvKeys = new TreeSet<>(envFile.keySet());
         unknownEnvKeys.removeAll(Set.of("connections", "jobs"));
         if (!unknownEnvKeys.isEmpty()) {
-            problems.add("environments/" + environment + ".yml", "unknown top-level keys " + unknownEnvKeys
-                    + " (allowed: connections, jobs)");
+            problems.add(envFileName, "unknown top-level keys " + unknownEnvKeys + " (allowed: connections, jobs)");
         }
 
         Map<String, ConnectionDefinition> connections = loadConnections(section(envFile, "connections"), problems);
-        Map<String, Object> templates = readMap("templates.yml", problems);
+        Map<String, Object> templates = readMap("templates.json", problems);
         Map<String, JobTypeDefinition> jobTypes = loadJobTypes(problems);
         Map<String, Object> envJobs = section(envFile, "jobs");
 
         List<ResolvedJob> jobs = new ArrayList<>();
-        Map<String, String> fileOfCode = new HashMap<>();
+        List<JavaJob> javaJobs = new ArrayList<>();
+        Map<String, String> fileOfName = new HashMap<>();
         for (Resource resource : jobFiles(problems)) {
             String file = "jobs/" + resource.getFilename();
-            Map<String, Object> raw = read(resource, file, problems);
-            if (raw.isEmpty()) {
-                continue;
-            }
-            String code = raw.get("jobCode") instanceof String s ? s : null;
-            String where = code == null ? file : file + " (job '" + code + "')";
-            if (code != null && fileOfCode.putIfAbsent(code, file) != null) {
-                problems.add(where, "jobCode is also used by " + fileOfCode.get(code));
-                continue;
-            }
-            try {
-                jobs.add(resolve(raw, file, asMap(envJobs.get(code)), templates, jobTypes, connections));
-            } catch (IllegalArgumentException ex) {
-                problems.add(where, ex.getMessage());
+            for (Map<String, Object> raw : jobsIn(read(resource, file, problems), file, problems)) {
+                String name = raw.get("jobName") instanceof String s ? s : null;
+                String where = name == null ? file : file + " (job '" + name + "')";
+                if (name != null && fileOfName.putIfAbsent(name, file) != null) {
+                    problems.add(where, "jobName is also used by " + fileOfName.get(name));
+                    continue;
+                }
+                try {
+                    Map<String, Object> envOverride = asMap(envJobs.get(name));
+                    if (raw.containsKey("factory")) {
+                        javaJobs.add(new JavaJob(javaJob(raw, envOverride), file));
+                    } else {
+                        jobs.add(resolve(raw, file, envOverride, templates, jobTypes, connections));
+                    }
+                } catch (IllegalArgumentException ex) {
+                    problems.add(where, ex.getMessage());
+                }
             }
         }
-        for (String code : envJobs.keySet()) {
-            if (!fileOfCode.containsKey(code)) {
-                problems.add("environments/" + environment + ".yml", "overrides unknown job '" + code + "'");
+        for (String name : envJobs.keySet()) {
+            if (!fileOfName.containsKey(name)) {
+                problems.add(envFileName, "overrides unknown job '" + name + "'");
             }
         }
 
         problems.throwIfAny();
-        log.info("Loaded {} pipeline job definition(s) from {} for environment '{}'", jobs.size(), location, environment);
+        log.info("Loaded {} pipeline and {} Java job definition(s) from {} for environment '{}'", jobs.size(),
+                javaJobs.size(), location, environment);
+        return new Loaded(jobs, javaJobs);
+    }
+
+    /** The jobs of one file: the file itself, or each entry of its {@code jobs} list. */
+    private static List<Map<String, Object>> jobsIn(Map<String, Object> file, String name, Problems problems) {
+        if (file.isEmpty()) {
+            return List.of();
+        }
+        if (!file.containsKey("jobs")) {
+            return List.of(file);
+        }
+        if (file.size() != 1 || !(file.get("jobs") instanceof List<?> list)) {
+            problems.add(name, "a file of several jobs holds only {\"jobs\": [...]}");
+            return List.of();
+        }
+        List<Map<String, Object>> jobs = new ArrayList<>();
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i) instanceof Map<?, ?> job) {
+                jobs.add(asMap(job));
+            } else {
+                problems.add(name, "jobs[" + i + "] is not a JSON object");
+            }
+        }
         return jobs;
+    }
+
+    private JavaJobDefinition javaJob(Map<String, Object> jobFile, Map<String, Object> envOverride) {
+        Map<String, Object> merged = resolvePlaceholders(DeepMerge.merge(jobFile, envOverride), "");
+        JavaJobDefinition definition = ConfigMapper.convert(merged, JavaJobDefinition.class);
+        if (taskFactories != null && !taskFactories.contains(definition.factory())) {
+            throw new IllegalArgumentException("factory: no TaskFactory bean named '" + definition.factory()
+                    + "' (available: " + taskFactories + ")");
+        }
+        return definition;
     }
 
     // ------------------------------------------------------------------ one job
@@ -251,10 +312,10 @@ public class DefinitionLoader {
     // ------------------------------------------------------------------ shared files
 
     private Map<String, ConnectionDefinition> loadConnections(Map<String, Object> envOverrides, Problems problems) {
-        Map<String, Object> raw = readMap("connections.yml", problems);
+        Map<String, Object> raw = readMap("connections.json", problems);
         for (String name : envOverrides.keySet()) {
             if (!raw.containsKey(name)) {
-                problems.add("environments/" + environment + ".yml", "overrides unknown connection '" + name + "'");
+                problems.add("environments/" + environment + ".json", "overrides unknown connection '" + name + "'");
             }
         }
         Map<String, ConnectionDefinition> connections = new LinkedHashMap<>();
@@ -262,11 +323,11 @@ public class DefinitionLoader {
             try {
                 Map<String, Object> merged = resolvePlaceholders(
                         DeepMerge.merge(asMap(value), asMap(envOverrides.get(name))), "");
-                ConnectionDefinition.Yaml yaml = ConfigMapper.convert(merged, ConnectionDefinition.Yaml.class);
-                connections.put(name, new ConnectionDefinition(name, yaml.type(), yaml.description(), yaml.config(),
-                        yaml.circuitBreaker()));
+                ConnectionDefinition.Json json = ConfigMapper.convert(merged, ConnectionDefinition.Json.class);
+                connections.put(name, new ConnectionDefinition(name, json.type(), json.description(), json.config(),
+                        json.circuitBreaker()));
             } catch (IllegalArgumentException ex) {
-                problems.add("connections.yml (connection '" + name + "')", ex.getMessage());
+                problems.add("connections.json (connection '" + name + "')", ex.getMessage());
             }
         });
         return connections;
@@ -274,26 +335,25 @@ public class DefinitionLoader {
 
     private Map<String, JobTypeDefinition> loadJobTypes(Problems problems) {
         Map<String, JobTypeDefinition> jobTypes = new LinkedHashMap<>();
-        readMap("job-types.yml", problems).forEach((name, value) -> {
+        readMap("job_types.json", problems).forEach((name, value) -> {
             try {
                 jobTypes.put(name, ConfigMapper.convert(value, JobTypeDefinition.class));
             } catch (IllegalArgumentException ex) {
-                problems.add("job-types.yml (type '" + name + "')", ex.getMessage());
+                problems.add("job_types.json (type '" + name + "')", ex.getMessage());
             }
         });
         return jobTypes;
     }
 
-    // ------------------------------------------------------------------ reading YAML
+    // ------------------------------------------------------------------ reading JSON
 
     private List<Resource> jobFiles(Problems problems) {
         if (!resources.getResource(location + "jobs/").exists()) {
-            log.info("No pipeline job definitions: {}jobs/ does not exist", location);
+            log.info("No job definitions: {}jobs/ does not exist", location);
             return List.of();
         }
         try {
-            List<Resource> files = new ArrayList<>(Arrays.asList(resources.getResources(location + "jobs/*.yml")));
-            files.addAll(Arrays.asList(resources.getResources(location + "jobs/*.yaml")));
+            List<Resource> files = new ArrayList<>(Arrays.asList(resources.getResources(location + "jobs/*.json")));
             files.sort(Comparator.comparing(r -> String.valueOf(r.getFilename())));
             return files;
         } catch (IOException ex) {
@@ -309,12 +369,12 @@ public class DefinitionLoader {
 
     private static Map<String, Object> read(Resource resource, String name, Problems problems) {
         try (InputStream in = resource.getInputStream()) {
-            Object parsed = new Yaml(new SafeConstructor(new LoaderOptions())).load(in);
+            Object parsed = JSON.readValue(in, Object.class);
             if (parsed == null) {
                 return Map.of();
             }
-            if (!(parsed instanceof Map<?, ?> map) || !map.keySet().stream().allMatch(String.class::isInstance)) {
-                problems.add(name, "must be a YAML mapping with text keys");
+            if (!(parsed instanceof Map<?, ?> map)) {
+                problems.add(name, "must be a JSON object");
                 return Map.of();
             }
             return asMap(map);

@@ -1,0 +1,26 @@
+{
+  "shop_api": {
+    "type": "rest_api",
+    "description": "Mock shop API started by the test",
+    "config": {
+      "baseUrl": "${e2e.api.url}",
+      "timeoutSeconds": 5,
+      "auth": {
+        "type": "bearer",
+        "token": {
+          "secret": "shop-api-token"
+        }
+      }
+    }
+  },
+  "warehouse": {
+    "type": "postgres",
+    "config": {
+      "jdbcUrl": "${e2e.pg.url}",
+      "username": "${e2e.pg.user}",
+      "password": {
+        "secret": "warehouse-password"
+      }
+    }
+  }
+}

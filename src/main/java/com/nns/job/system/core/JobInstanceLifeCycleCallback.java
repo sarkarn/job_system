@@ -25,14 +25,14 @@ class JobInstanceLifeCycleCallback {
      * @param onCreated called with the run's id before it is committed
      * @throws com.nns.job.system.core.error.JobAlreadyRunningException if the job has a run in progress
      */
-    JobInstance onStart(String jobCode, java.util.function.LongConsumer onCreated) {
+    JobInstance onStart(String jobName, java.util.function.LongConsumer onCreated) {
         Instant now = Instant.now();
         jobInstance.setStartTime(now);
         jobInstance.setLastModifiedDateTime(now);
         jobInstance.setStatus(RunStatus.RUNNING);
-        jobInstanceService.startRun(jobInstance, jobCode, onCreated);
-        log.info("Started job instance {} (job id {}, trigger {}, environment {})", jobInstance.getId(),
-                jobInstance.getJobId(), jobInstance.getTriggerSource(), jobInstance.getEnvironment());
+        jobInstanceService.startRun(jobInstance, jobName, onCreated);
+        log.info("Started job instance {} (job '{}', trigger {}, environment {})", jobInstance.getId(),
+                jobInstance.getJobName(), jobInstance.getTriggerSource(), jobInstance.getEnvironment());
         return jobInstance;
     }
 

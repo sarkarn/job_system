@@ -8,14 +8,21 @@ import java.util.List;
  * When a job runs by itself.
  *
  * <pre>
- * schedule:
- *   cron: "0 *&#47;30 * * * *"           # Spring cron: second minute hour day month weekday, in UTC
- *   enabledEnvironments: [dev, prod]    # the job runs on its schedule only here; empty means nowhere
+ * "schedule": {
+ *   "cron": "0 *&#47;30 * * * *",             Spring cron: second minute hour day month weekday, in UTC
+ *   "enabled": true,                       false switches the schedule off (the job can still be started)
+ *   "enabledEnvironments": ["dev", "prod"] the job runs on its schedule only here; empty means nowhere
+ * }
  * </pre>
  */
-public record JobSchedule(String cron, List<String> enabledEnvironments) {
+public record JobSchedule(String cron, Boolean enabled, List<String> enabledEnvironments) {
+
+    public JobSchedule(String cron, List<String> enabledEnvironments) {
+        this(cron, true, enabledEnvironments);
+    }
 
     public JobSchedule {
+        enabled = enabled == null || enabled;
         if (cron == null || cron.isBlank()) {
             throw new IllegalArgumentException("schedule.cron is required");
         }
@@ -28,6 +35,6 @@ public record JobSchedule(String cron, List<String> enabledEnvironments) {
     }
 
     public boolean enabledIn(String environment) {
-        return enabledEnvironments.contains(environment);
+        return enabled && enabledEnvironments.contains(environment);
     }
 }

@@ -40,11 +40,11 @@ class ShutdownTest {
                 OperationsTest.Jobs.class)
                 .profiles("test")
                 .properties("server.port=0")
-                .run();
+                .run("--job-system.definitions.location=classpath:ops-test-definitions/");
         Long runId;
         try {
             runId = context.getBean(JobRunner.class)
-                    .start(OperationsTest.BlockingJob.JOB_CODE, RunTrigger.MANUAL, RunOptions.NONE).runId();
+                    .start(OperationsTest.BlockingJob.JOB_NAME, RunTrigger.MANUAL, RunOptions.NONE).runId();
             assertThat(OperationsTest.BlockingJob.started.await(10, TimeUnit.SECONDS)).isTrue();
         } finally {
             context.close();
@@ -52,15 +52,15 @@ class ShutdownTest {
 
         try (Connection db = DriverManager.getConnection(DB, "sa", "");
              PreparedStatement run = db.prepareStatement(
-                     "SELECT ji.status, ji.failure_reason, j.running_instance_id, t.status AS task_status"
-                             + " FROM job_instance ji JOIN job j ON j.id = ji.job_id"
+                     "SELECT ji.status, ji.failure_reason, l.run_id AS claim, t.status AS task_status"
+                             + " FROM job_instance ji LEFT JOIN job_lock l ON l.job_name = ji.job_name"
                              + " JOIN job_task_instance t ON t.job_instance_id = ji.id WHERE ji.id = ?")) {
             run.setLong(1, runId);
             try (ResultSet rs = run.executeQuery()) {
                 assertThat(rs.next()).isTrue();
                 assertThat(rs.getString("status")).isEqualTo("CANCELLED");
                 assertThat(rs.getString("failure_reason")).isEqualTo("Cancelled: The application is shutting down");
-                assertThat(rs.getObject("running_instance_id")).isNull();
+                assertThat(rs.getObject("claim")).isNull();
                 assertThat(rs.getString("task_status")).isEqualTo("CANCELLED");
             }
         }

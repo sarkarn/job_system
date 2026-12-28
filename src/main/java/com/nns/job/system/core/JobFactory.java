@@ -6,32 +6,33 @@ import com.nns.job.system.core.retry.RetryPolicy;
 import java.util.List;
 
 /**
- * Defines a job in code. Declare an implementation as a Spring bean and the job can be run by
- * its code; a JOB row is created for it at startup if there isn't one.
+ * A job the runner can run, built from its definition file (see
+ * {@link com.nns.job.system.definition.JobDefinitionCatalog}): a pipeline job, or a Java job whose
+ * tasks come from a {@link TaskFactory} bean.
  */
 public interface JobFactory {
 
-    /** Unique code of the job, matching JOB.CODE. */
-    String jobCode();
+    /** The job's jobName from its definition: unique, used in the API path and stored on its runs. */
+    String jobName();
 
-    /** Display name used when the JOB row is first created. */
-    default String jobName() {
-        return jobCode();
-    }
-
-    /** Stored in JOB.TYPE when the JOB row is first created; may be {@code null}. */
+    /** The job's kind, such as REST_API_TO_POSTGRES, or JAVA; may be {@code null}. */
     default String jobType() {
         return null;
     }
 
-    /** A disabled job cannot be run (the API answers 409), even if its JOB row is active. */
+    /** What the job does, from its definition; may be {@code null}. */
+    default String description() {
+        return null;
+    }
+
+    /** A disabled job cannot be run (the API answers 409). */
     default boolean enabled() {
         return true;
     }
 
     /**
      * The job's settings for display (GET /api/jobs/{code}), with every secret value masked;
-     * {@code null} (the default) for a job written in code.
+     * {@code null} if there is nothing to show.
      */
     default java.util.Map<String, Object> describe() {
         return null;
@@ -77,17 +78,22 @@ public interface JobFactory {
      * @throws InvalidRunRequestException if the job cannot run with these options
      */
     default void checkOptions(RunOptions options) {
+        rejectOptions(jobName(), options);
+    }
+
+    /** @throws InvalidRunRequestException if any option is set */
+    static void rejectOptions(String jobName, RunOptions options) {
         if (options.dryRun()) {
-            throw new InvalidRunRequestException("Job '" + jobCode() + "' does not support dry runs");
+            throw new InvalidRunRequestException("Job '" + jobName + "' does not support dry runs");
         }
         if (options.watermark() != null) {
-            throw new InvalidRunRequestException("Job '" + jobCode() + "' is not incremental; it takes no watermark");
+            throw new InvalidRunRequestException("Job '" + jobName + "' is not incremental; it takes no watermark");
         }
         if (options.replayOf() != null) {
-            throw new InvalidRunRequestException("Job '" + jobCode() + "' does not support replaying failed records");
+            throw new InvalidRunRequestException("Job '" + jobName + "' does not support replaying failed records");
         }
         if (options.resumeFrom() != null) {
-            throw new InvalidRunRequestException("Job '" + jobCode() + "' cannot resume a run");
+            throw new InvalidRunRequestException("Job '" + jobName + "' cannot resume a run");
         }
     }
 }

@@ -26,7 +26,6 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-mail'       // run notifications
 	implementation 'org.flywaydb:flyway-database-postgresql'
 	implementation 'org.postgresql:postgresql'   // also used directly by the postgres connectors
-	implementation 'org.yaml:snakeyaml'          // job definitions
 	implementation 'net.javacrumbs.shedlock:shedlock-core:7.13.0'                   // one node runs each schedule slot
 	implementation 'net.javacrumbs.shedlock:shedlock-provider-jdbc-template:7.13.0'
 	implementation 'io.github.resilience4j:resilience4j-circuitbreaker:2.4.0'      // per source connection

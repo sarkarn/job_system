@@ -10,7 +10,7 @@ import java.util.List;
 /**
  * Settings under the {@code job-system.*} prefix.
  *
- * @param environment name recorded on every run, and the environments/&lt;name&gt;.yml file applied to job definitions
+ * @param environment name recorded on every run, and the environments/&lt;name&gt;.json file applied to job definitions
  */
 @ConfigurationProperties("job-system")
 public record JobSystemProperties(@DefaultValue("local") String environment,
@@ -84,7 +84,7 @@ public record JobSystemProperties(@DefaultValue("local") String environment,
     /**
      * The circuit breaker of each source connection: once enough page reads fail, reads from that
      * connection fail at once, for every job, until {@code waitInOpenState} has passed. A connection
-     * can override these in connections.yml ({@code circuitBreaker: {...}}).
+     * can override these in connections.json ({@code "circuitBreaker": {...}}).
      *
      * @param failureRateThreshold percentage of failed reads that opens the breaker
      * @param minimumCalls         reads needed before the rate counts
@@ -103,7 +103,7 @@ public record JobSystemProperties(@DefaultValue("local") String environment,
 
     /**
      * Where pipeline job definitions are read from: a classpath: or file: folder holding
-     * connections.yml, templates.yml, job-types.yml, jobs/*.yml and environments/&lt;env&gt;.yml.
+     * connections.json, templates.json, job_types.json, jobs/*.json and environments/&lt;env&gt;.json.
      */
     public record Definitions(@DefaultValue("classpath:job-definitions/") String location) {
     }

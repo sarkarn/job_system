@@ -1,0 +1,16 @@
+{
+  "jobs": [
+    {
+      "jobName": "nightly_export",
+      "description": "Exports yesterday's orders",
+      "factory": "exportTasks",
+      "schedule": {"cron": "0 0 2 * * *", "enabledEnvironments": ["dev", "prod"]},
+      "notification": {"on": ["FAILED"], "to": ["owners@example.com"]}
+    },
+    {
+      "jobName": "paused",
+      "factory": "exportTasks",
+      "schedule": {"cron": "0 0 3 * * *", "enabled": false, "enabledEnvironments": ["dev"]}
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "jobName": "incremental_not_a_column",
+  "source": {
+    "connectionRef": "warehouse_pg",
+    "table": "crm.customers",
+    "keyColumn": "id",
+    "columns": ["id", "name"]
+  },
+  "destination": {
+    "connectionRef": "warehouse_pg",
+    "table": "customers",
+    "keyColumns": ["id"]
+  },
+  "incremental": {
+    "field": "updated_at",
+    "initial": "2000-01-01"
+  }
+}

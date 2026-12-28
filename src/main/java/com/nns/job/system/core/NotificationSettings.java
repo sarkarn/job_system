@@ -11,7 +11,7 @@ import java.util.regex.Pattern;
  * notification:
  *   on: [PARTIAL, FAILED]        # run statuses that send a notification (default: PARTIAL, FAILED)
  *   to: [data-owners@example.com]
- *   subject: "Customer load"     # optional; the job code is used otherwise
+ *   subject: "Customer load"     # optional; the job name is used otherwise
  * </pre>
  *
  * Dry runs never send notifications.

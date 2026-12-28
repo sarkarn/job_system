@@ -38,11 +38,11 @@ public class RetentionCleaner {
             SELECT ji.id FROM job_instance ji
              WHERE ji.status <> 'RUNNING'
                AND COALESCE(ji.end_time, ji.start_time) < :cutoff
-               AND ji.id NOT IN (SELECT MAX(id) FROM job_instance GROUP BY job_id)
-               AND ji.id NOT IN (SELECT MAX(id) FROM job_instance WHERE dry_run = FALSE GROUP BY job_id)
+               AND ji.id NOT IN (SELECT MAX(id) FROM job_instance GROUP BY job_name)
+               AND ji.id NOT IN (SELECT MAX(id) FROM job_instance WHERE dry_run = FALSE GROUP BY job_name)
                AND ji.id NOT IN (SELECT MAX(id) FROM job_instance
-                                  WHERE dry_run = FALSE AND new_watermark IS NOT NULL GROUP BY job_id)
-               AND NOT EXISTS (SELECT 1 FROM job j WHERE j.running_instance_id = ji.id)
+                                  WHERE dry_run = FALSE AND new_watermark IS NOT NULL GROUP BY job_name)
+               AND NOT EXISTS (SELECT 1 FROM job_lock l WHERE l.run_id = ji.id)
              ORDER BY ji.id
              LIMIT :limit
             """;

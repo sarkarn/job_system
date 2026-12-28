@@ -1,0 +1,16 @@
+{
+  "connections": {
+    "orders_api": {
+      "config": {
+        "baseUrl": "https://orders-dev.example.com"
+      }
+    }
+  },
+  "jobs": {
+    "customers": {
+      "performance": {
+        "pageSize": 100
+      }
+    }
+  }
+}

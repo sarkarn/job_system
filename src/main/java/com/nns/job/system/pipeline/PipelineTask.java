@@ -90,7 +90,7 @@ public class PipelineTask extends Task {
 
     @Override
     public JobTaskResult execute() throws Exception {
-        String code = job.jobCode();
+        String code = job.jobName();
         RunOptions options = run.options();
         Performance performance = job.definition().performance();
         Long replayOf = options.replayOf();
@@ -98,7 +98,7 @@ public class PipelineTask extends Task {
         Incremental incremental = replayOf != null ? null : job.definition().incremental();
         PipelineTracker tracker = options.dryRun() ? PipelineTracker.readOnly(services.tracker()) : services.tracker();
         Retrier retrier = new Retrier(performance.retryPolicy(), services.sleeper(),
-                error -> services.retrying().accept(job.jobCode(), error));
+                error -> services.retrying().accept(job.jobName(), error));
         RateLimiter limiter = performance.rateLimitPerMinute() == null ? null
                 : services.rateLimiters().forKey(job.source().connection().name(), performance.rateLimitPerMinute());
         // A replay reads the write log, not the source: the source's breaker has no say.
@@ -211,7 +211,7 @@ public class PipelineTask extends Task {
             saveCheckpoint(tracker, progress);
         } else if (incremental != null) {
             progress.startWatermark = options.watermark() != null ? options.watermark()
-                    : tracker.lastWatermark(job.jobCode()).orElse(incremental.initial());
+                    : tracker.lastWatermark(job.jobName()).orElse(incremental.initial());
         }
         return progress;
     }
@@ -229,7 +229,7 @@ public class PipelineTask extends Task {
                 progress.failed++;
                 entries.add(entry(pageNo, Scope.RECORD, Stage.TRANSFORM, Status.FAILED, ex.getRecordKey(), 1,
                         ex.getMessage(), record));
-                log.warn("{}: record {} rejected on page {}: {}", job.jobCode(), ex.getRecordKey(), pageNo, ex.getMessage());
+                log.warn("{}: record {} rejected on page {}: {}", job.jobName(), ex.getRecordKey(), pageNo, ex.getMessage());
                 checkFailures(progress, pageNo);
                 continue;
             }
@@ -251,7 +251,7 @@ public class PipelineTask extends Task {
         for (int from = 0; from < rows.size(); from += batchSize) {
             int to = Math.min(rows.size(), from + batchSize);
             List<Map<String, Object>> batch = rows.subList(from, to);
-            LoadResult result = retrier.call(job.jobCode() + ": write page " + pageNo,
+            LoadResult result = retrier.call(job.jobName() + ": write page " + pageNo,
                     () -> handler.load(context, batch));
             progress.loaded += result.loaded();
             for (int i = 0; i < batch.size(); i++) {
@@ -261,7 +261,7 @@ public class PipelineTask extends Task {
                     progress.failed++;
                     entries.add(entry(pageNo, Scope.RECORD, Stage.LOAD, Status.FAILED, transformer.recordKey(source), 1,
                             failure, source));
-                    log.warn("{}: record {} refused on page {}: {}", job.jobCode(), transformer.recordKey(source),
+                    log.warn("{}: record {} refused on page {}: {}", job.jobName(), transformer.recordKey(source),
                             pageNo, failure);
                 } else {
                     handled(source, progress);
@@ -322,7 +322,7 @@ public class PipelineTask extends Task {
         String json = progress.checkpoint().toJson();
         if (json.length() > 4000) {
             log.warn("{}: checkpoint is too long to save ({} characters); a failed run will resume from its last"
-                    + " saved page", job.jobCode(), json.length());
+                    + " saved page", job.jobName(), json.length());
             json = null;
         }
         if (json != null) {

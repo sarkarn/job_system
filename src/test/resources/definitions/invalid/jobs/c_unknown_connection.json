@@ -1,0 +1,12 @@
+{
+  "jobName": "unknown_connection",
+  "source": {
+    "connectionRef": "nope",
+    "path": "/x"
+  },
+  "destination": {
+    "connectionRef": "warehouse_pg",
+    "table": "x",
+    "keyColumns": ["id"]
+  }
+}

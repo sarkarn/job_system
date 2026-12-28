@@ -15,15 +15,15 @@ import com.nns.job.system.definition.ResolvedJob;
 import java.util.List;
 import java.util.Map;
 
-/** Makes a job defined in YAML runnable like any other job: one PipelineTask per run. */
-final class PipelineJobFactory implements JobFactory {
+/** Makes a pipeline job defined in JSON runnable like any other job: one PipelineTask per run. */
+public final class PipelineJobFactory implements JobFactory {
 
     private final ResolvedJob job;
     private final RecordTransformer transformer;
     private final GenericHandler handler;
     private final PipelineServices services;
 
-    PipelineJobFactory(ResolvedJob job, RecordTransformer transformer, GenericHandler handler,
+    public PipelineJobFactory(ResolvedJob job, RecordTransformer transformer, GenericHandler handler,
                        PipelineServices services) {
         this.job = job;
         this.transformer = transformer;
@@ -36,13 +36,18 @@ final class PipelineJobFactory implements JobFactory {
     }
 
     @Override
-    public String jobCode() {
-        return job.jobCode();
+    public String jobName() {
+        return job.jobName();
     }
 
     @Override
     public String jobType() {
         return job.jobType();
+    }
+
+    @Override
+    public String description() {
+        return job.definition().description();
     }
 
     @Override
@@ -77,7 +82,7 @@ final class PipelineJobFactory implements JobFactory {
 
     @Override
     public List<Task> createTasks() {
-        return createTasks(new RunContext(null, jobCode(), RunOptions.NONE));
+        return createTasks(new RunContext(null, jobName(), RunOptions.NONE));
     }
 
     @Override
@@ -91,7 +96,7 @@ final class PipelineJobFactory implements JobFactory {
         Incremental incremental = job.definition().incremental();
         if (options.watermark() != null) {
             if (incremental == null) {
-                throw new InvalidRunRequestException("Job '" + jobCode() + "' is not incremental; it takes no watermark");
+                throw new InvalidRunRequestException("Job '" + jobName() + "' is not incremental; it takes no watermark");
             }
             try {
                 incremental.watermarkType().parse(options.watermark(), "watermark");

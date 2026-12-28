@@ -1,0 +1,7 @@
+{
+  "POSTGRES_TO_POSTGRES": {
+    "source": "postgres",
+    "destination": "postgres",
+    "defaultTemplate": "copy_contacts"
+  }
+}

@@ -9,7 +9,7 @@ import java.util.Optional;
 public interface PipelineTracker {
 
     /** Where the job's next incremental run starts, if an earlier run set it. */
-    Optional<String> lastWatermark(String jobCode);
+    Optional<String> lastWatermark(String jobName);
 
     void logWrites(List<WriteLogEntry> entries);
 
@@ -32,8 +32,8 @@ public interface PipelineTracker {
     static PipelineTracker readOnly(PipelineTracker inner) {
         return new PipelineTracker() {
             @Override
-            public Optional<String> lastWatermark(String jobCode) {
-                return inner.lastWatermark(jobCode);
+            public Optional<String> lastWatermark(String jobName) {
+                return inner.lastWatermark(jobName);
             }
 
             @Override

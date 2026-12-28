@@ -4,7 +4,6 @@ import com.nns.job.system.core.error.NonRetryableException;
 import com.nns.job.system.core.error.RetryableException;
 import com.nns.job.system.core.retry.RetryPolicy;
 import com.nns.job.system.core.retry.Sleeper;
-import com.nns.job.system.db.entity.JobEntity;
 import com.nns.job.system.db.entity.JobInstance;
 import com.nns.job.system.db.entity.JobTaskInstance;
 import com.nns.job.system.service.JobInstanceService;
@@ -43,15 +42,12 @@ class JobExecutorTest {
     private final RecordingListener listener = new RecordingListener();
     private ExecutorService pool;
     private AsyncTaskExecutor taskExecutor;
-    private JobEntity job;
+    private final String job = "UnitJob";
 
     @BeforeEach
     void setUp() {
         pool = Executors.newFixedThreadPool(4);
         taskExecutor = new TaskExecutorAdapter(pool);
-        job = new JobEntity();
-        job.setId(7L);
-        job.setCode("UnitJob");
     }
 
     @AfterEach
@@ -66,14 +62,13 @@ class JobExecutorTest {
                 new ScriptedTask(postCallbacks), new ScriptedTask(postCallbacks), new ScriptedTask(postCallbacks))));
 
         assertThat(result.getStatus()).isEqualTo(RunStatus.SUCCEEDED);
-        assertThat(result.getJobId()).isEqualTo(7L);
+        assertThat(result.getJobName()).isEqualTo("UnitJob");
         assertThat(result.getStartTime()).isNotNull();
         assertThat(result.getEndTime()).isNotNull();
         assertThat(result.getFailureReason()).isNull();
         assertThat(taskInstances.all()).hasSize(3).allSatisfy(task -> {
             assertThat(task.getStatus()).isEqualTo(RunStatus.SUCCEEDED);
             assertThat(task.getJobInstanceId()).isEqualTo(result.getId());
-            assertThat(task.getJobId()).isEqualTo(7L);
             assertThat(task.getEndTime()).isNotNull();
         });
         assertThat(postCallbacks).hasValue(3);
@@ -510,8 +505,8 @@ class JobExecutorTest {
         }
 
         @Override
-        public void retrying(String jobCode, Throwable error) {
-            events.add("retry " + jobCode);
+        public void retrying(String jobName, Throwable error) {
+            events.add("retry " + jobName);
         }
     }
 
@@ -561,7 +556,7 @@ class JobExecutorTest {
                                       Supplier<List<Task>> tasks) {
         return new JobFactory() {
             @Override
-            public String jobCode() {
+            public String jobName() {
                 return "UnitJob";
             }
 
@@ -611,17 +606,17 @@ class JobExecutorTest {
         final AtomicInteger updates = new AtomicInteger();
         volatile JobInstance last;
 
-        /** Job id -> the run holding it, like JOB.RUNNING_INSTANCE_ID. */
-        final java.util.Map<Long, Long> claims = new java.util.concurrent.ConcurrentHashMap<>();
+        /** Job name -> the run holding it, like JOB_LOCK. */
+        final java.util.Map<String, Long> claims = new java.util.concurrent.ConcurrentHashMap<>();
 
         @Override
-        public synchronized JobInstance startRun(JobInstance run, String jobCode, java.util.function.LongConsumer onCreated) {
-            Long holder = claims.get(run.getJobId());
+        public synchronized JobInstance startRun(JobInstance run, String jobName, java.util.function.LongConsumer onCreated) {
+            Long holder = claims.get(run.getJobName());
             if (holder != null) {
-                throw new com.nns.job.system.core.error.JobAlreadyRunningException(jobCode, holder);
+                throw new com.nns.job.system.core.error.JobAlreadyRunningException(jobName, holder);
             }
             run.setId(ids.incrementAndGet());
-            claims.put(run.getJobId(), run.getId());
+            claims.put(run.getJobName(), run.getId());
             last = run;
             onCreated.accept(run.getId());
             return run;
@@ -631,7 +626,7 @@ class JobExecutorTest {
         public JobInstance finishRun(JobInstance run) {
             updates.incrementAndGet();
             last = run;
-            claims.remove(run.getJobId(), run.getId());
+            claims.remove(run.getJobName(), run.getId());
             return run;
         }
 
@@ -643,7 +638,7 @@ class JobExecutorTest {
         }
 
         @Override
-        public List<JobInstance> recentRuns(Long jobId, int limit) {
+        public List<JobInstance> recentRuns(String jobName, int limit) {
             return List.of();
         }
 
@@ -653,8 +648,8 @@ class JobExecutorTest {
         }
 
         @Override
-        public java.util.Optional<Long> runningRunId(Long jobId) {
-            return java.util.Optional.ofNullable(claims.get(jobId));
+        public java.util.Optional<Long> runningRunId(String jobName) {
+            return java.util.Optional.ofNullable(claims.get(jobName));
         }
 
         @Override
@@ -682,8 +677,8 @@ class JobExecutorTest {
         }
 
         @Override
-        public void releaseJob(Long jobId, Long runId) {
-            claims.remove(jobId, runId);
+        public void releaseJob(String jobName, Long runId) {
+            claims.remove(jobName, runId);
         }
 
         @Override
@@ -692,12 +687,12 @@ class JobExecutorTest {
         }
 
         @Override
-        public java.util.Optional<JobInstance> findLatestRun(Long jobId) {
+        public java.util.Optional<JobInstance> findLatestRun(String jobName) {
             return java.util.Optional.empty();
         }
 
         @Override
-        public java.util.Optional<String> lastWatermark(Long jobId) {
+        public java.util.Optional<String> lastWatermark(String jobName) {
             return java.util.Optional.empty();
         }
     }

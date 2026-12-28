@@ -14,11 +14,9 @@ import com.nns.job.system.service.WriteLogService;
 import com.nns.job.system.core.error.RunRejectedException;
 import com.nns.job.system.core.retry.RetryPolicy;
 import com.nns.job.system.core.retry.Sleeper;
-import com.nns.job.system.db.entity.JobEntity;
 import com.nns.job.system.db.entity.JobInstance;
 import com.nns.job.system.db.entity.JobTaskInstance;
 import com.nns.job.system.service.JobInstanceService;
-import com.nns.job.system.service.JobService;
 import com.nns.job.system.service.JobTaskInstanceService;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -48,10 +46,8 @@ public class JobRunner {
     public record StartedRun(Long runId, Future<JobInstance> completion) {
     }
 
-    private final List<JobFactory> factoryBeans;
     private final List<JobCatalog> catalogs;
     private volatile Map<String, JobFactory> factories;
-    private final JobService jobService;
     private final DefinitionSnapshots snapshots;
     private final ApplicationEventPublisher events;
     private final WriteLogService writeLog;
@@ -59,9 +55,7 @@ public class JobRunner {
     private final AbandonedRuns abandonedRuns;
     private final JobExecutor.Dependencies executorDependencies;
 
-    public JobRunner(List<JobFactory> factoryBeans,
-                     List<JobCatalog> catalogs,
-                     JobService jobService,
+    public JobRunner(List<JobCatalog> catalogs,
                      JobInstanceService jobInstanceService,
                      JobTaskInstanceService jobTaskInstanceService,
                      @Qualifier(JobSystemConfig.TASK_EXECUTOR) AsyncTaskExecutor taskExecutor,
@@ -76,10 +70,8 @@ public class JobRunner {
                      ApplicationEventPublisher events,
                      WriteLogService writeLog) {
         this.writeLog = writeLog;
-        this.factoryBeans = List.copyOf(factoryBeans);
         this.catalogs = List.copyOf(catalogs);
-        this.factories = index(this.factoryBeans, catalogs.stream().map(JobCatalog::jobFactories).toList());
-        this.jobService = jobService;
+        this.factories = index(catalogs.stream().map(JobCatalog::jobFactories).toList());
         this.snapshots = snapshots;
         this.events = events;
         this.runExecutor = runExecutor;
@@ -89,31 +81,30 @@ public class JobRunner {
                 listeners.orderedStream().toList());
     }
 
-    private static Map<String, JobFactory> index(List<JobFactory> beans, List<? extends Collection<JobFactory>> catalogJobs) {
-        Stream<JobFactory> all = Stream.concat(beans.stream(), catalogJobs.stream().flatMap(Collection::stream));
-        return Map.copyOf(all.collect(Collectors.toMap(JobFactory::jobCode, Function.identity(),
+    private static Map<String, JobFactory> index(List<? extends Collection<JobFactory>> catalogJobs) {
+        Stream<JobFactory> all = catalogJobs.stream().flatMap(Collection::stream);
+        return Map.copyOf(all.collect(Collectors.toMap(JobFactory::jobName, Function.identity(),
                 (a, b) -> {
-                    throw new IllegalStateException("Two job factories use the job code '" + a.jobCode() + "': "
+                    throw new IllegalStateException("Two job factories use the job name '" + a.jobName() + "': "
                             + a.getClass().getName() + " and " + b.getClass().getName());
                 })));
     }
 
     /**
      * Reads the job definitions of every catalog again and starts using them, all or nothing.
-     * Runs in progress finish with the definition they started with. New jobs get their JOB row.
+     * Runs in progress finish with the definition they started with.
      *
      * @throws com.nns.job.system.definition.DefinitionException if a definition is invalid
      * @throws IllegalStateException if two jobs would share a code
      */
     public synchronized JobsReloadedEvent reload() {
         List<Collection<JobFactory>> loaded = catalogs.stream().map(JobCatalog::load).toList();
-        Map<String, JobFactory> next = index(factoryBeans, loaded);
+        Map<String, JobFactory> next = index(loaded);
         Map<String, JobFactory> previous = factories;
         for (int i = 0; i < catalogs.size(); i++) {
             catalogs.get(i).replace(loaded.get(i));
         }
         factories = next;
-        next.values().forEach(job -> jobService.registerIfMissing(job.jobCode(), job.jobName(), job.jobType()));
 
         List<String> added = next.keySet().stream().filter(code -> !previous.containsKey(code)).sorted().toList();
         List<String> removed = previous.keySet().stream().filter(code -> !next.containsKey(code)).sorted().toList();
@@ -131,8 +122,8 @@ public class JobRunner {
         return factories.values();
     }
 
-    public Optional<JobFactory> jobFactory(String jobCode) {
-        return Optional.ofNullable(factories.get(jobCode));
+    public Optional<JobFactory> jobFactory(String jobName) {
+        return Optional.ofNullable(factories.get(jobName));
     }
 
     /**
@@ -144,18 +135,17 @@ public class JobRunner {
      * @throws JobAlreadyRunningException if the job has a run in progress
      * @throws RunRejectedException       if too many runs are waiting to start; the run is recorded FAILED
      */
-    public StartedRun start(String jobCode, RunTrigger trigger, RunOptions options) {
-        JobFactory factory = factories.get(jobCode);
+    public StartedRun start(String jobName, RunTrigger trigger, RunOptions options) {
+        JobFactory factory = factories.get(jobName);
         if (factory == null) {
-            throw new JobNotFoundException(jobCode);
+            throw new JobNotFoundException(jobName);
         }
-        JobEntity job = jobService.getByCode(jobCode);
-        if (!factory.enabled() || !job.active()) {
-            throw new JobInactiveException(jobCode);
+        if (!factory.enabled()) {
+            throw new JobInactiveException(jobName);
         }
         factory.checkOptions(options);
 
-        JobExecutor executor = new JobExecutor(job, factory, trigger, options, executorDependencies);
+        JobExecutor executor = new JobExecutor(jobName, factory, trigger, options, executorDependencies);
         executor.definitionHash(snapshots.record(factory));
         RunControl control = executor.begin();
         try {
@@ -168,13 +158,13 @@ public class JobRunner {
     }
 
     /** Runs the job and waits for it: SUCCEEDED, PARTIAL, FAILED or CANCELLED. See {@link #start}. */
-    public JobInstance run(String jobCode, RunTrigger trigger) {
-        return run(jobCode, trigger, RunOptions.NONE);
+    public JobInstance run(String jobName, RunTrigger trigger) {
+        return run(jobName, trigger, RunOptions.NONE);
     }
 
     /** Runs the job with these options and waits for it. See {@link #start}. */
-    public JobInstance run(String jobCode, RunTrigger trigger, RunOptions options) {
-        return await(start(jobCode, trigger, options));
+    public JobInstance run(String jobName, RunTrigger trigger, RunOptions options) {
+        return await(start(jobName, trigger, options));
     }
 
     /** Waits for a started run to end. */
@@ -218,12 +208,11 @@ public class JobRunner {
         if (stopped.getStatus() != RunStatus.FAILED && stopped.getStatus() != RunStatus.CANCELLED && !mayBeAbandoned) {
             throw new RunNotResumableException(runId, "its status is " + stopped.getStatus());
         }
-        Long latest = runs.findLatestRun(stopped.getJobId()).map(JobInstance::getId).orElse(runId);
+        Long latest = runs.findLatestRun(stopped.getJobName()).map(JobInstance::getId).orElse(runId);
         if (!latest.equals(runId)) {
             throw new RunNotResumableException(runId, "the job has run again since (run " + latest + ")");
         }
 
-        JobEntity job = jobService.getById(stopped.getJobId());
         if (mayBeAbandoned && !abandonedRuns.close(stopped)) {
             RunStatus status = runs.findById(runId).map(JobInstance::getStatus).orElse(RunStatus.RUNNING);
             throw new RunNotResumableException(runId, status == RunStatus.RUNNING
@@ -232,7 +221,7 @@ public class JobRunner {
         }
         List<JobTaskInstance> tasks = executorDependencies.jobTaskInstanceService().findByJobInstanceId(runId);
         String checkpoint = tasks.size() == 1 ? tasks.getFirst().getCheckpoint() : null;
-        return start(job.getCode(), RunTrigger.RESUME, RunOptions.resume(new ResumePoint(runId, checkpoint)));
+        return start(stopped.getJobName(), RunTrigger.RESUME, RunOptions.resume(new ResumePoint(runId, checkpoint)));
     }
 
     /**
@@ -259,8 +248,7 @@ public class JobRunner {
                     ? "it logged no failed records"
                     : "its failed records were logged without their data (set tracking.logPayloads: true)");
         }
-        JobEntity job = jobService.getById(original.getJobId());
-        return start(job.getCode(), RunTrigger.REPLAY, RunOptions.replay(runId));
+        return start(original.getJobName(), RunTrigger.REPLAY, RunOptions.replay(runId));
     }
 
     /**

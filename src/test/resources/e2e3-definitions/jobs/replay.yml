@@ -1,5 +1,0 @@
-jobCode: e3_replay
-source: {connectionRef: crm, table: crm.contacts_rp, keyColumn: id}
-destination: {connectionRef: warehouse, table: dw.contacts_replay}
-performance: {pageSize: 500}
-tracking: {writeLogScope: none, logPayloads: true}

@@ -1,4 +1,0 @@
-REST_API_TO_POSTGRES:
-  source: rest_api
-  destination: postgres
-  defaultTemplate: api_defaults

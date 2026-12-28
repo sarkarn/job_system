@@ -13,12 +13,12 @@ import java.util.Optional;
 public interface JobInstanceRepository extends JpaRepository<JobInstance, Long> {
 
     /** The job's most recent run that was not a dry run. */
-    Optional<JobInstance> findFirstByJobIdAndDryRunFalseOrderByIdDesc(Long jobId);
+    Optional<JobInstance> findFirstByJobNameAndDryRunFalseOrderByIdDesc(String jobName);
 
-    List<JobInstance> findByJobIdOrderByIdDesc(Long jobId, Limit limit);
+    List<JobInstance> findByJobNameOrderByIdDesc(String jobName, Limit limit);
 
     List<JobInstance> findByStatus(RunStatus status);
 
     /** The job's most recent run that set a watermark (only SUCCEEDED and PARTIAL runs do). */
-    Optional<JobInstance> findFirstByJobIdAndDryRunFalseAndNewWatermarkIsNotNullOrderByIdDesc(Long jobId);
+    Optional<JobInstance> findFirstByJobNameAndDryRunFalseAndNewWatermarkIsNotNullOrderByIdDesc(String jobName);
 }

@@ -19,7 +19,7 @@ public interface JobInstanceService {
      * @param onCreated called with the run's id before the transaction commits
      * @throws JobAlreadyRunningException if another run holds the job; nothing is saved then
      */
-    JobInstance startRun(JobInstance run, String jobCode, LongConsumer onCreated);
+    JobInstance startRun(JobInstance run, String jobName, LongConsumer onCreated);
 
     /** Saves the run's end and releases its job, in one transaction. */
     JobInstance finishRun(JobInstance run);
@@ -29,18 +29,18 @@ public interface JobInstanceService {
     Optional<JobInstance> findById(Long id);
 
     /** The job's most recent run, dry runs left out. */
-    Optional<JobInstance> findLatestRun(Long jobId);
+    Optional<JobInstance> findLatestRun(String jobName);
 
     /** The job's most recent runs, newest first, dry runs included. */
-    List<JobInstance> recentRuns(Long jobId, int limit);
+    List<JobInstance> recentRuns(String jobName, int limit);
 
     List<JobInstance> findByStatus(RunStatus status);
 
     /** Where the job's next incremental run starts: the watermark of its latest SUCCEEDED or PARTIAL run. */
-    Optional<String> lastWatermark(Long jobId);
+    Optional<String> lastWatermark(String jobName);
 
-    /** The run that holds the job (JOB.RUNNING_INSTANCE_ID), if any. */
-    Optional<Long> runningRunId(Long jobId);
+    /** The run that holds the job (JOB_LOCK), if any. */
+    Optional<Long> runningRunId(String jobName);
 
     /**
      * Marks the run FAILED with this reason and releases its job, but only if it is RUNNING and
@@ -69,5 +69,5 @@ public interface JobInstanceService {
     int releaseOrphanClaims();
 
     /** Clears the job's claim if {@code runId} holds it. */
-    void releaseJob(Long jobId, Long runId);
+    void releaseJob(String jobName, Long runId);
 }

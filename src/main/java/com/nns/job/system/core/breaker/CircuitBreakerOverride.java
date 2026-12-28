@@ -1,7 +1,7 @@
 package com.nns.job.system.core.breaker;
 
 /**
- * A connection's own circuit breaker settings ({@code circuitBreaker:} in connections.yml); a
+ * A connection's own circuit breaker settings ({@code "circuitBreaker"} in connections.json); a
  * setting left out takes {@code job-system.circuit-breaker.*}.
  */
 public record CircuitBreakerOverride(Boolean enabled, Integer failureRateThreshold, Integer minimumCalls,

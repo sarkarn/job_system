@@ -4,7 +4,7 @@ import java.util.Map;
 
 /**
  * Writes to one kind of system. Implementations are Spring beans; {@link #type()} is the
- * {@code type} of a connection in connections.yml. Error classes as for {@link SourceConnector}.
+ * {@code type} of a connection in connections.json. Error classes as for {@link SourceConnector}.
  *
  * @param <O> the typed form of a job's {@code destination} options
  */

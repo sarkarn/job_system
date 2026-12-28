@@ -1,0 +1,5 @@
+{
+  "jobName": "BlockingJob",
+  "description": "One task that waits until the test releases it",
+  "factory": "blockingJob"
+}

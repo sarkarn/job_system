@@ -12,14 +12,14 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class RunControl {
 
     private final Long runId;
-    private final String jobCode;
+    private final String jobName;
     private final Set<Thread> threads = ConcurrentHashMap.newKeySet();
     private final Instant startedAt = Instant.now();
     private volatile String cancelReason;
 
-    public RunControl(Long runId, String jobCode) {
+    public RunControl(Long runId, String jobName) {
         this.runId = runId;
-        this.jobCode = jobCode;
+        this.jobName = jobName;
     }
 
     public Instant startedAt() {
@@ -30,8 +30,8 @@ public final class RunControl {
         return runId;
     }
 
-    public String jobCode() {
-        return jobCode;
+    public String jobName() {
+        return jobName;
     }
 
     /** @return false if the run was already cancelled */

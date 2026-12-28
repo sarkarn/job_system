@@ -1,0 +1,5 @@
+{
+  "jobs": {
+    "nightly_export": {"enabled": false}
+  }
+}

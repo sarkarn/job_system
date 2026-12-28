@@ -149,8 +149,8 @@ class PipelineTaskTest {
         final List<String> checkpoints = new ArrayList<>();
 
         @Override
-        public Optional<String> lastWatermark(String jobCode) {
-            return Optional.ofNullable(watermarks.get(jobCode));
+        public Optional<String> lastWatermark(String jobName) {
+            return Optional.ofNullable(watermarks.get(jobName));
         }
 
         @Override

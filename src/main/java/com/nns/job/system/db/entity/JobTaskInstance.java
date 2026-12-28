@@ -22,9 +22,6 @@ public class JobTaskInstance {
     @Column(name = "id")
     private Long id;
 
-    @Column(name = "JOB_ID", nullable = false)
-    private Long jobId;
-
     @Column(name = "JOB_INSTANCE_ID", nullable = false)
     private Long jobInstanceId;
 

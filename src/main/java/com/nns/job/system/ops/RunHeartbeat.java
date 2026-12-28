@@ -59,7 +59,7 @@ public class RunHeartbeat {
         for (Map.Entry<Long, String> request : runs.cancelRequests(ids).entrySet()) {
             RunControl control = activeRuns.get(request.getKey()).orElse(null);
             if (control != null && control.cancel(request.getValue())) {
-                log.warn("Run {} of job '{}' cancelled from another node: {}", control.runId(), control.jobCode(),
+                log.warn("Run {} of job '{}' cancelled from another node: {}", control.runId(), control.jobName(),
                         request.getValue());
                 cancelled++;
             }

@@ -1,0 +1,12 @@
+{
+  "jobName": "missing_placeholder",
+  "source": {
+    "connectionRef": "orders_api",
+    "path": "${orders.path}"
+  },
+  "destination": {
+    "connectionRef": "warehouse_pg",
+    "table": "x",
+    "keyColumns": ["id"]
+  }
+}

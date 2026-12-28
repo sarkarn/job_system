@@ -1,15 +1,13 @@
 package com.nns.job.system;
 
-import com.nns.job.system.core.JobFactory;
+import com.nns.job.system.core.TaskFactory;
 import com.nns.job.system.core.JobTaskResult;
 import com.nns.job.system.core.RunStatus;
 import com.nns.job.system.core.RunTrigger;
 import com.nns.job.system.core.Task;
-import com.nns.job.system.db.entity.JobEntity;
 import com.nns.job.system.db.entity.JobInstance;
 import com.nns.job.system.db.entity.JobTaskInstance;
 import com.nns.job.system.db.repository.JobInstanceRepository;
-import com.nns.job.system.db.repository.JobRepository;
 import com.nns.job.system.db.repository.JobTaskInstanceRepository;
 import com.nns.job.system.exec.TestJobFactory;
 import com.jayway.jsonpath.JsonPath;
@@ -20,11 +18,13 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -32,39 +32,41 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
+@TestPropertySource(properties = "job-system.definitions.location=classpath:app-test-definitions/")
 class JobSystemApplicationTests {
 
     @Autowired
     MockMvc mockMvc;
-    @Autowired
-    JobRepository jobRepository;
     @Autowired
     JobInstanceRepository jobInstanceRepository;
     @Autowired
     JobTaskInstanceRepository jobTaskInstanceRepository;
 
     @Test
-    void jobsDefinedInCode_areRegisteredAtStartup() {
-        JobEntity testJob = jobRepository.findByCode(TestJobFactory.JOB_CODE).orElseThrow();
-        assertThat(testJob.getName()).isEqualTo("Test Job");
-        assertThat(testJob.active()).isTrue();
-        assertThat(testJob.getJobGroupId()).isNotNull();
-        assertThat(jobRepository.findByCode(FailingJobFactory.JOB_CODE)).isPresent();
+    void javaJobs_takeTheirSettingsFromTheirDefinitionFiles() throws Exception {
+        mockMvc.perform(get("/api/jobs/{code}", TestJobFactory.JOB_NAME))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.jobType").value("JAVA"))
+                .andExpect(jsonPath("$.description").value("Sample Java job: ten tasks that each log a line"))
+                .andExpect(jsonPath("$.enabled").value(true))
+                .andExpect(jsonPath("$.definition.factory").value("testJobFactory"));
+        mockMvc.perform(get("/api/jobs/{code}", InactiveJobFactory.JOB_NAME))
+                .andExpect(jsonPath("$.enabled").value(false));
+        mockMvc.perform(get("/api/jobs")).andExpect(jsonPath("$[*].jobName").value(
+                org.hamcrest.Matchers.containsInAnyOrder("FailingJob", "InactiveJob", "PartialJob", "TestJob")));
     }
 
     @Test
     void testJob_runsAllTasks_andRecordsTheRun() throws Exception {
-        String body = ApiRuns.finished(mockMvc, post("/api/jobs/{code}/runs", TestJobFactory.JOB_CODE))
+        String body = ApiRuns.finished(mockMvc, post("/api/jobs/{code}/runs", TestJobFactory.JOB_NAME))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("SUCCEEDED"))
-                .andExpect(jsonPath("$.jobCode").value(TestJobFactory.JOB_CODE))
+                .andExpect(jsonPath("$.jobName").value(TestJobFactory.JOB_NAME))
                 .andReturn().getResponse().getContentAsString();
 
         long runId = ((Number) JsonPath.read(body, "$.runId")).longValue();
-        Long jobId = jobRepository.findByCode(TestJobFactory.JOB_CODE).orElseThrow().getId();
-
         JobInstance instance = jobInstanceRepository.findById(runId).orElseThrow();
-        assertThat(instance.getJobId()).isEqualTo(jobId);
+        assertThat(instance.getJobName()).isEqualTo(TestJobFactory.JOB_NAME);
         assertThat(instance.getStatus()).isEqualTo(RunStatus.SUCCEEDED);
         assertThat(instance.getEndTime()).isAfterOrEqualTo(instance.getStartTime());
         assertThat(instance.getTriggerSource()).isEqualTo(RunTrigger.API);
@@ -73,14 +75,13 @@ class JobSystemApplicationTests {
         List<JobTaskInstance> tasks = jobTaskInstanceRepository.findByJobInstanceId(runId);
         assertThat(tasks).hasSize(10).allSatisfy(task -> {
             assertThat(task.getStatus()).isEqualTo(RunStatus.SUCCEEDED);
-            assertThat(task.getJobId()).isEqualTo(jobId);
             assertThat(task.getAttempts()).isEqualTo(1);
         });
     }
 
     @Test
     void failingJob_isRecordedAsFailed_withItsReason() throws Exception {
-        String body = ApiRuns.finished(mockMvc, post("/api/jobs/{code}/runs", FailingJobFactory.JOB_CODE))
+        String body = ApiRuns.finished(mockMvc, post("/api/jobs/{code}/runs", FailingJobFactory.JOB_NAME))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("FAILED"))
                 .andReturn().getResponse().getContentAsString();
@@ -102,7 +103,7 @@ class JobSystemApplicationTests {
 
     @Test
     void jobWithFailedRecords_endsPartial_withCountersStored() throws Exception {
-        String body = ApiRuns.finished(mockMvc, post("/api/jobs/{code}/runs", PartialJobFactory.JOB_CODE))
+        String body = ApiRuns.finished(mockMvc, post("/api/jobs/{code}/runs", PartialJobFactory.JOB_NAME))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("PARTIAL"))
                 .andExpect(jsonPath("$.recordsRead").value(20))
@@ -126,13 +127,10 @@ class JobSystemApplicationTests {
     }
 
     @Test
-    void inactiveJob_returns409_andDoesNotRun() throws Exception {
-        JobEntity job = jobRepository.findByCode(InactiveJobFactory.JOB_CODE).orElseThrow();
-        job.setIsActive("N");
-        jobRepository.save(job);
+    void disabledJob_returns409_andDoesNotRun() throws Exception {
         long runsBefore = jobInstanceRepository.count();
 
-        mockMvc.perform(post("/api/jobs/{code}/runs", InactiveJobFactory.JOB_CODE))
+        mockMvc.perform(post("/api/jobs/{code}/runs", InactiveJobFactory.JOB_NAME))
                 .andExpect(status().isConflict());
 
         assertThat(jobInstanceRepository.count()).isEqualTo(runsBefore);
@@ -158,13 +156,8 @@ class JobSystemApplicationTests {
     }
 
     /** Two tasks of ten records each; one record fails. */
-    static class PartialJobFactory implements JobFactory {
-        static final String JOB_CODE = "PartialJob";
-
-        @Override
-        public String jobCode() {
-            return JOB_CODE;
-        }
+    static class PartialJobFactory implements TaskFactory {
+        static final String JOB_NAME = "PartialJob";
 
         @Override
         public List<Task> createTasks() {
@@ -182,13 +175,8 @@ class JobSystemApplicationTests {
     }
 
     /** Two tasks: one succeeds, one always fails. */
-    static class FailingJobFactory implements JobFactory {
-        static final String JOB_CODE = "FailingJob";
-
-        @Override
-        public String jobCode() {
-            return JOB_CODE;
-        }
+    static class FailingJobFactory implements TaskFactory {
+        static final String JOB_NAME = "FailingJob";
 
         @Override
         public List<Task> createTasks() {
@@ -196,13 +184,8 @@ class JobSystemApplicationTests {
         }
     }
 
-    static class InactiveJobFactory implements JobFactory {
-        static final String JOB_CODE = "InactiveJob";
-
-        @Override
-        public String jobCode() {
-            return JOB_CODE;
-        }
+    static class InactiveJobFactory implements TaskFactory {
+        static final String JOB_NAME = "InactiveJob";
 
         @Override
         public List<Task> createTasks() {

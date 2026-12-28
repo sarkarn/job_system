@@ -12,7 +12,7 @@ import com.nns.job.system.connector.SourceBinding;
 public record ResolvedJob(JobDefinition definition, String jobType, String file,
                           SourceBinding<?> source, DestinationBinding<?> destination) {
 
-    public String jobCode() {
-        return definition.jobCode();
+    public String jobName() {
+        return definition.jobName();
     }
 }

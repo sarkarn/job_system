@@ -1,3 +1,0 @@
-jobCode: e3_dry
-source: {connectionRef: crm, table: crm.contacts_d, keyColumn: id}
-destination: {connectionRef: warehouse, table: dw.contacts_dry}

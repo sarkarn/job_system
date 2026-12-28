@@ -69,7 +69,7 @@ public class AbandonedRuns {
         }
         run.setStatus(RunStatus.FAILED);
         run.setFailureReason(REASON);
-        log.warn("Run {} (job id {}, node {}) was abandoned; marked FAILED", run.getId(), run.getJobId(), run.getNodeId());
+        log.warn("Run {} of job '{}' (node {}) was abandoned; marked FAILED", run.getId(), run.getJobName(), run.getNodeId());
         return true;
     }
 }

@@ -102,7 +102,7 @@ Follow-ups from the Phase 0 self-review (known, not yet fixed):
 | 0.6 | Stop looking up services with `BeanUtil.getBean`. Make `JobRunner` a Spring `@Service` that builds executors with services passed in through their constructors. Delete `BeanUtil`. | M |
 | 0.7 | Register Task jobs as beans: add a `JobFactory` interface (`String jobCode(); List<Task> createTasks(RunContext ctx)`). `TestJobExecutor` becomes `TestJobFactory`. The controller then runs any job by its code instead of being hard-wired to one job. | M |
 | 0.8 | Use one shared, bounded `ThreadPoolTaskExecutor` bean for tasks. Today each request creates a new 10-thread pool and never shuts it down. | S |
-| 0.9 | Add Postgres in `docker-compose.yml` and Flyway migration `V1__baseline.sql` (the current tables plus `JOB_GROUP`). Keep `data.sql` only as test seed data. | M |
+| 0.9 | Add Postgres in `docker-compose.yml` and a Flyway baseline migration (the current tables plus `JOB_GROUP`). Keep `data.sql` only as test seed data. | M |
 | 0.10 | Write the first tests: `JobExecutor` cases where all tasks succeed, one fails, and a task throws. Add one `@SpringBootTest` that runs `TestJob` from start to finish. | M |
 
 **Done when:**
@@ -132,7 +132,7 @@ Notes on how Phase 1 was built:
 | 1.2 | Replace the fixed loop in `AbstractJobTaskExecutor` (3 attempts, 30 s apart) with `RetryPolicyFactory`. It builds a Resilience4j `Retry` from the job's `performance.maxAttempts` and `backoffSeconds`, retries **only** `RetryableException`, adds 0–25 % jitter and waits at least as long as `Retry-After`. Record the number of attempts on `JOB_TASK_INSTANCE.attempts`. | M |
 | 1.3 | Add a `RateLimiter` for each source connection from `performance.rateLimitPerMinute`. | S |
 | 1.4 | Add a `RunStatus` enum: `RUNNING, SUCCEEDED, PARTIAL, FAILED, CANCELLED`. `JobTaskResult` gets `status, recordsRead, recordsLoaded, recordsFailed, pages`. The job's status is worked out from its tasks: any task `FAILED` means the job is `FAILED`; otherwise any record failures mean `PARTIAL`; otherwise `SUCCEEDED`. | M |
-| 1.5 | Flyway `V2`: add `trigger`, `environment`, `records_read/loaded/failed`, `pages`, `dry_run` and `error_class` to `JOB_INSTANCE` and `JOB_TASK_INSTANCE`, and `attempts` to `JOB_TASK_INSTANCE`. | S |
+| 1.5 | Flyway: add `trigger`, `environment`, `records_read/loaded/failed`, `pages`, `dry_run` and `error_class` to `JOB_INSTANCE` and `JOB_TASK_INSTANCE`, and `attempts` to `JOB_TASK_INSTANCE`. | S |
 
 **Done when:**
 - Unit tests show that a `RetryableException` is retried with backoff, a `NonRetryableException` fails on the first attempt, and `Retry-After` is honoured. The tests use a fake clock or sleeper, never a real `Thread.sleep`.
@@ -226,7 +226,7 @@ Notes on how Phase 3 was built:
 |---|---|---|
 | 3.1 | Watermarks. At the start of a run, read the `new_watermark` of the job's last run that did not fail (or `incremental.initial`, or an override). Track the highest value of the watermark field seen. At the end of the run, apply the policy: `hold_on_failure` never moves past the earliest failed record; `advance_past_failures` follows the successful records; a `FAILED` run never moves the watermark. | M |
 | 3.2 | Row-by-row fallback. If a batch fails because of its data, replay it one row at a time, each in its own **savepoint**. Good rows commit and bad rows are rejected one by one. | M |
-| 3.3 | Flyway `V3` adds the `JOB_WRITE_LOG` table: `id, job_instance_id, job_task_instance_id, page_no, scope (BATCH/RECORD), stage (EXTRACT/TRANSFORM/LOAD), status, record_key, error_message, payload (nullable, only if logPayloads=true), created_at`. Batch rows are written when `writeLogScope=batch`; every failed record is always written. | M |
+| 3.3 | Flyway adds the `JOB_WRITE_LOG` table: `id, job_instance_id, job_task_instance_id, page_no, scope (BATCH/RECORD), stage (EXTRACT/TRANSFORM/LOAD), status, record_key, error_message, payload (nullable, only if logPayloads=true), created_at`. Batch rows are written when `writeLogScope=batch`; every failed record is always written. | M |
 | 3.4 | Checkpoints. After each page, save `cursor`, the running totals and the page number on `JOB_TASK_INSTANCE`. `POST /api/runs/{id}/resume` restarts a `FAILED` or stale run from its last cursor. | L |
 | 3.5 | `errorHandling.strategy`. `continue_on_error` keeps going; `fail_fast` stops at the first failed record; `maxFailedRecords` stops once that many records have failed. | S |
 | 3.6 | Dry run. Extract and transform run as normal; `ReadOnlyTracker` and a destination that doesn't write mean nothing is saved and the watermark doesn't move. | S |
@@ -262,7 +262,7 @@ Notes on how Phase 4 was built:
 | 4.3 | **Read and admin API.** `GET /api/jobs` (code, type, enabled, schedule, last status), `GET /api/jobs/{code}` (definition after merging, **with secrets masked**), `GET /api/jobs/{code}/validate`, `GET /api/jobs/{code}/runs?limit=`, `GET /api/runs/{id}` (status, counters, progress), `GET /api/runs/{id}/failures`, `POST /api/runs/{id}/cancel`. | M |
 | 4.4 | **Scheduler.** Each job has a `schedule.cron` (Spring 6-field cron, UTC) and an `enabledEnvironments` list (an empty list means it never runs on a schedule). They are registered with `TaskScheduler`/`CronTrigger` at startup. A schedule slot is skipped with a warning if the job is still running. Add ShedLock when we run more than one node. | M |
 | 4.5 | **Notifications.** A `Notifier` interface with `LogNotifier` and `EmailNotifier` (`spring-boot-starter-mail`). Mail is sent when the run's status is in `notification.on`, with failed rows attached as a CSV. A failed notification is logged and never fails the run. | M |
-| 4.6 | **Clean-up jobs.** `StaleRunSweeper` marks runs that have been `RUNNING` longer than a configured time as `FAILED` and releases their lock. `RetentionCleaner` implements the two empty `deleteXOlderThanNinetyDays()` stubs (retention period set in config) and runs on a schedule rather than at the start of every job. Since V3, delete `JOB_WRITE_LOG` rows before their runs, clear `resumed_from_id` on runs that point at a deleted run, and keep each job's latest run that set a watermark. | S |
+| 4.6 | **Clean-up jobs.** `StaleRunSweeper` marks runs that have been `RUNNING` longer than a configured time as `FAILED` and releases their lock. `RetentionCleaner` implements the two empty `deleteXOlderThanNinetyDays()` stubs (retention period set in config) and runs on a schedule rather than at the start of every job. Since Phase 3, delete `JOB_WRITE_LOG` rows before their runs, clear `resumed_from_id` on runs that point at a deleted run, and keep each job's latest run that set a watermark. | S |
 | 4.7 | **Observability.** Expose Actuator `health` and `metrics`, and add Micrometer counters and timers for runs, records and retries per job. Put `jobCode` and `runId` in the logging MDC so every log line can be traced to a run. | M |
 | 4.8 | **Security.** Protect `/api/**` with Spring Security (an API key or OAuth2 resource server), and turn off the H2 console outside the `local` profile. | M |
 
@@ -290,6 +290,13 @@ Still open:
 - SFTP file sources.
 - A queue between the API and the workers, if runs ever need to move between nodes.
 
+
+### After Phase 5: job definitions in JSON files only
+
+- Definitions moved from YAML to JSON, in the Python function app's layout and names: `connections.json`, `templates.json`, `job_types.json`, `jobs/*.json` (one job, or `{"jobs": [...]}`), `environments/<env>.json`. Jobs are named by `jobName` and have `description`, `enabled` and `schedule.enabled`. Duplicate keys in a file are an error.
+- Jobs are no longer in the database: `JOB` and `JOB_GROUP` are gone, runs record their `job_name`, and the one-run-per-job claim is a `JOB_LOCK` row. Switching a job off is `"enabled": false` in its file (or in an environment's overrides), not `JOB.IS_ACTIVE`.
+- Java jobs are defined by a file too: `"factory"` names the `TaskFactory` bean that makes the tasks; the file gives the name, description, enabled flag, schedule and notifications. A bean no file names never runs.
+
 ---
 
 ## 4. Testing strategy
@@ -307,18 +314,26 @@ Every pipeline test uses `InMemoryTracker` unless it is testing the tracker itse
 
 ## 5. Summary of schema changes
 
+The schema is one Flyway migration, `V1__schema.sql`, written as for a new project (the phases' migrations V1 to V5 were folded into it). What each phase added:
+
 ```
-JOB                  + running_instance_id                             (V4)
-JOB_INSTANCE         + trigger, environment, records_read, records_loaded, records_failed,
-                       pages, dry_run, error_class, prev_watermark, new_watermark   (V2/V3)
-JOB_TASK_INSTANCE    + attempts, cursor, page_no, records_*                          (V2/V3)
-JOB_WRITE_LOG        new                                                             (V3)
-JOB_GROUP            new (data.sql already references job_group_id)                  (V1)
-JOB_INSTANCE         + definition_hash, replay_of_id, node_id, heartbeat_at,
-                       cancel_requested                                              (V5)
-JOB_DEFINITION       new                                                             (V5)
-SHEDLOCK             new                                                             (V5)
+JOB_INSTANCE         + trigger_source, environment, records_read, records_loaded,
+                       records_failed, pages, error_class                           (Phase 1)
+                     + dry_run, new_watermark, resumed_from_id                      (Phase 3)
+                     + definition_hash, replay_of_id, node_id, heartbeat_at,
+                       cancel_requested                                             (Phase 5)
+                     job_id replaced by job_name                                    (definitions in JSON)
+JOB_TASK_INSTANCE    + attempts, records_*, pages, error_class                      (Phase 1)
+                     + checkpoint                                                   (Phase 3)
+                     job_id dropped                                                 (definitions in JSON)
+JOB_WRITE_LOG        new                                                            (Phase 3)
+JOB_DEFINITION       new                                                            (Phase 5)
+SHEDLOCK             new                                                            (Phase 5)
+JOB_LOCK             new: the one-run-per-job claim, by job_name                    (definitions in JSON)
+JOB, JOB_GROUP       dropped: jobs are defined in JSON files only                   (definitions in JSON)
 ```
+
+All times are `TIMESTAMP WITH TIME ZONE` (UTC instants), except in `SHEDLOCK`.
 
 ---
 

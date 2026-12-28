@@ -4,7 +4,7 @@ import java.util.Map;
 
 /**
  * Reads from one kind of system (a REST API, a database...). Implementations are Spring beans;
- * {@link #type()} is the {@code type} of a connection in connections.yml.
+ * {@link #type()} is the {@code type} of a connection in connections.json.
  *
  * <p>Errors: throw {@code RetryableException} for failures that may pass (timeouts, 429, 5xx,
  * lost connections) and {@code NonRetryableException} for ones that won't (4xx, bad settings).

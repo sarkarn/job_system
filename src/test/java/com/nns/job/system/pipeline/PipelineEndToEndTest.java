@@ -1,7 +1,6 @@
 package com.nns.job.system.pipeline;
 
 import com.nns.job.system.ApiRuns;
-import com.nns.job.system.db.repository.JobRepository;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
@@ -35,6 +34,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -80,8 +80,6 @@ class PipelineEndToEndTest {
 
     @Autowired
     MockMvc mockMvc;
-    @Autowired
-    JobRepository jobRepository;
 
     private static void startApi() throws IOException {
         if (api != null) {
@@ -153,10 +151,11 @@ class PipelineEndToEndTest {
     }
 
     @Test
-    void yamlJobs_areRegistered_withTheirJobType() {
-        assertThat(jobRepository.findByCode("e2e_customers")).hasValueSatisfying(
-                job -> assertThat(job.getType()).isEqualTo("REST_API_TO_POSTGRES"));
-        assertThat(jobRepository.findByCode("e2e_products")).isPresent();
+    void jsonJobs_areLoaded_withTheirJobType() throws Exception {
+        mockMvc.perform(get("/api/jobs/{code}", "e2e_customers"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.jobType").value("REST_API_TO_POSTGRES"));
+        mockMvc.perform(get("/api/jobs/{code}", "e2e_products")).andExpect(status().isOk());
     }
 
     @Test

@@ -1,0 +1,28 @@
+{
+  "jobName": "e2e_products",
+  "description": "Products, next-link paging, a hook bean adds a column",
+  "source": {
+    "connectionRef": "shop_api",
+    "path": "/products",
+    "recordsPath": "items",
+    "pagination": {
+      "type": "next_link",
+      "nextLinkPath": "links.next"
+    }
+  },
+  "destination": {
+    "connectionRef": "warehouse",
+    "table": "shop.products",
+    "keyColumns": ["sku"]
+  },
+  "transform": {
+    "mapping": {
+      "sku": "sku",
+      "price": {
+        "path": "price",
+        "transform": "decimal"
+      }
+    },
+    "hook": "tagWithSource"
+  }
+}

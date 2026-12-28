@@ -1,0 +1,7 @@
+{
+  "jobs": [
+    {"jobName": "FailingJob", "description": "One task succeeds, one always fails", "factory": "failingJobFactory"},
+    {"jobName": "PartialJob", "description": "Twenty records, one fails", "factory": "partialJobFactory"},
+    {"jobName": "InactiveJob", "enabled": false, "factory": "inactiveJobFactory"}
+  ]
+}

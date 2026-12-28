@@ -1,3 +1,0 @@
-jobCode: e3_abandoned
-source: {connectionRef: crm, table: crm.contacts_x, keyColumn: id}
-destination: {connectionRef: warehouse, table: dw.contacts_abandoned}

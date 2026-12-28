@@ -47,7 +47,7 @@ class JobSchedulerTest {
     private static JobFactory job(String code, JobSchedule schedule) {
         return new JobFactory() {
             @Override
-            public String jobCode() {
+            public String jobName() {
                 return code;
             }
 

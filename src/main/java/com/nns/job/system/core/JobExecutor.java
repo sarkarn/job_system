@@ -2,7 +2,6 @@ package com.nns.job.system.core;
 
 import com.nns.job.system.core.retry.RetryPolicy;
 import com.nns.job.system.core.retry.Sleeper;
-import com.nns.job.system.db.entity.JobEntity;
 import com.nns.job.system.db.entity.JobInstance;
 import com.nns.job.system.service.JobInstanceService;
 import com.nns.job.system.service.JobTaskInstanceService;
@@ -31,7 +30,7 @@ import java.util.function.Consumer;
 public class JobExecutor {
 
     /** MDC keys set while a run's threads work for it; the log pattern prints them. */
-    public static final String MDC_JOB = "jobCode";
+    public static final String MDC_JOB = "jobName";
     public static final String MDC_RUN = "runId";
 
     static final String SHUTTING_DOWN = "The application is shutting down";
@@ -50,7 +49,7 @@ public class JobExecutor {
                         List<RunListener> listeners) {
     }
 
-    private final JobEntity job;
+    private final String jobName;
     private final JobFactory jobFactory;
     private final RunTrigger trigger;
     private final RunOptions options;
@@ -60,8 +59,8 @@ public class JobExecutor {
     private RunControl control;
     private String definitionHash;
 
-    JobExecutor(JobEntity job, JobFactory jobFactory, RunTrigger trigger, RunOptions options, Dependencies deps) {
-        this.job = job;
+    JobExecutor(String jobName, JobFactory jobFactory, RunTrigger trigger, RunOptions options, Dependencies deps) {
+        this.jobName = jobName;
         this.jobFactory = jobFactory;
         this.trigger = trigger;
         this.options = options;
@@ -87,7 +86,7 @@ public class JobExecutor {
      * @throws com.nns.job.system.core.error.JobAlreadyRunningException if the job has a run in progress
      */
     RunControl begin() {
-        jobInstance.setJobId(job.getId());
+        jobInstance.setJobName(jobName);
         jobInstance.setTriggerSource(trigger);
         jobInstance.setEnvironment(deps.environment());
         jobInstance.setDryRun(options.dryRun());
@@ -98,8 +97,8 @@ public class JobExecutor {
         try {
             // Registered before the row commits, so a committed RUNNING row that is not in
             // ActiveRuns always belongs to an application that stopped.
-            lifeCycle.onStart(job.getCode(), id -> {
-                control = new RunControl(id, job.getCode());
+            lifeCycle.onStart(jobName, id -> {
+                control = new RunControl(id, jobName);
                 deps.activeRuns().add(control);
             });
         } catch (RuntimeException ex) {
@@ -125,7 +124,7 @@ public class JobExecutor {
     /** Runs the job begun by {@link #begin()} and returns the finished job instance. */
     JobInstance proceed() {
         boolean entered = control.enter();
-        MDC.put(MDC_JOB, job.getCode());
+        MDC.put(MDC_JOB, jobName);
         MDC.put(MDC_RUN, String.valueOf(control.runId()));
         try {
             notifyListeners(listener -> listener.runStarted(jobFactory, jobInstance));
@@ -176,13 +175,13 @@ public class JobExecutor {
 
         RetryPolicy jobPolicy = jobFactory.retryPolicy();
         RetryPolicy retryPolicy = jobPolicy != null ? jobPolicy : deps.defaultRetryPolicy();
-        Consumer<Exception> onRetry = error -> notifyListeners(listener -> listener.retrying(job.getCode(), error));
-        List<Task> tasks = jobFactory.createTasks(new RunContext(control.runId(), job.getCode(), options));
+        Consumer<Exception> onRetry = error -> notifyListeners(listener -> listener.retrying(jobName, error));
+        List<Task> tasks = jobFactory.createTasks(new RunContext(control.runId(), jobName, options));
         List<JobTaskExecutor> runners = new ArrayList<>(tasks.size());
         List<Future<JobTaskResult>> futures = new ArrayList<>(tasks.size());
         try {
             for (Task task : tasks) {
-                JobTaskExecutor taskRunner = new JobTaskExecutor(task, job.getId(), control, retryPolicy,
+                JobTaskExecutor taskRunner = new JobTaskExecutor(task, control, retryPolicy,
                         deps.sleeper(), onRetry, deps.jobTaskInstanceService());
                 runners.add(taskRunner);
                 futures.add(deps.taskExecutor().submit(taskRunner));

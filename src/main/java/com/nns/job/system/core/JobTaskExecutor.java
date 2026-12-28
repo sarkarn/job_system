@@ -16,12 +16,11 @@ public class JobTaskExecutor extends AbstractJobTaskExecutor implements Callable
     private final JobTaskInstanceService jobTaskInstanceService;
     private final RunControl run;
 
-    JobTaskExecutor(Task task, Long jobId, RunControl run, RetryPolicy retryPolicy, Sleeper sleeper,
+    JobTaskExecutor(Task task, RunControl run, RetryPolicy retryPolicy, Sleeper sleeper,
                     Consumer<Exception> onRetry, JobTaskInstanceService jobTaskInstanceService) {
         super(task, retryPolicy, sleeper, onRetry);
         this.jobTaskInstanceService = jobTaskInstanceService;
         this.run = run;
-        jobTaskInstance.setJobId(jobId);
         jobTaskInstance.setJobInstanceId(run.runId());
         task.setJobTaskInstance(jobTaskInstance);
     }
@@ -35,7 +34,7 @@ public class JobTaskExecutor extends AbstractJobTaskExecutor implements Callable
     @Override
     public JobTaskResult call() throws Exception {
         boolean entered = run.enter();
-        MDC.put(JobExecutor.MDC_JOB, run.jobCode());
+        MDC.put(JobExecutor.MDC_JOB, run.jobName());
         MDC.put(JobExecutor.MDC_RUN, String.valueOf(run.runId()));
         try {
             return executeWith(new JobTaskInstanceLifeCycleCallback(jobTaskInstance, jobTaskInstanceService),

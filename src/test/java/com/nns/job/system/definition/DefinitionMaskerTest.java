@@ -25,7 +25,7 @@ class DefinitionMaskerTest {
         source.put("url", "jdbc:postgresql://loader:hunter2@db:5432/crm");
         source.put("items", List.of(Map.of("token", "t0ken", "name", "a")));
         JobDefinition definition = new JobDefinition("masked", "A job", true, null, null,
-                EndpointDefinition.fromYaml(source), EndpointDefinition.fromYaml(Map.of("connectionRef", "dw", "table", "t")),
+                EndpointDefinition.fromMap(source), EndpointDefinition.fromMap(Map.of("connectionRef", "dw", "table", "t")),
                 null, null, null, null, null, null, new JobSchedule("0 0 * * * *", List.of("dev")), null);
 
         Map<String, Object> masked = DefinitionMasker.mask(definition);
@@ -44,7 +44,7 @@ class DefinitionMaskerTest {
                 .containsEntry("url", "jdbc:postgresql://loader:" + DefinitionMasker.MASK + "@db:5432/crm");
         assertThat((List<Map<String, Object>>) src.get("items")).singleElement()
                 .satisfies(item -> assertThat(item).containsEntry("token", DefinitionMasker.MASK).containsEntry("name", "a"));
-        assertThat(masked).containsEntry("jobCode", "masked").containsKey("schedule");
+        assertThat(masked).containsEntry("jobName", "masked").containsKey("schedule");
         assertThat(masked.toString()).doesNotContain("abc123", "s3cret", "hunter2", "t0ken", "hidden", "tok42", "k99");
     }
 }

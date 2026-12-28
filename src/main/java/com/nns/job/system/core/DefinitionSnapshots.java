@@ -54,8 +54,8 @@ public class DefinitionSnapshots {
         Integer known = jdbc.queryForObject("SELECT COUNT(*) FROM job_definition WHERE hash = ?", Integer.class, hash);
         if (known == null || known == 0) {
             try {
-                jdbc.update("INSERT INTO job_definition (hash, job_code, content, created_at) VALUES (?, ?, ?, ?)",
-                        hash, job.jobCode(), json, Timestamp.from(Instant.now()));
+                jdbc.update("INSERT INTO job_definition (hash, job_name, content, created_at) VALUES (?, ?, ?, ?)",
+                        hash, job.jobName(), json, Timestamp.from(Instant.now()));
             } catch (DuplicateKeyException alreadyStored) {
                 // another run stored it first
             }

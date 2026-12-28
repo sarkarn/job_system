@@ -66,27 +66,29 @@ class FileToRestEndToEndTest {
 
             DEFINITIONS = Files.createTempDirectory("defs5");
             Files.createDirectories(DEFINITIONS.resolve("jobs"));
-            Files.writeString(DEFINITIONS.resolve("connections.yml"), """
-                    drops:
-                      type: file
-                      config: {directory: "%s"}
-                    crm_api:
-                      type: rest_api
-                      config: {baseUrl: "http://127.0.0.1:%d", auth: {type: bearer, token: {secret: crm-token}}}
+            Files.writeString(DEFINITIONS.resolve("connections.json"), """
+                    {
+                      "drops": {"type": "file", "config": {"directory": "%s"}},
+                      "crm_api": {
+                        "type": "rest_api",
+                        "config": {"baseUrl": "http://127.0.0.1:%d", "auth": {"type": "bearer", "token": {"secret": "crm-token"}}}
+                      }
+                    }
                     """.formatted(DROPS.toString().replace("\\", "/"), API.getAddress().getPort()));
-            Files.writeString(DEFINITIONS.resolve("job-types.yml"), "FILE_TO_REST: {source: file, destination: rest_api}\n");
-            Files.writeString(DEFINITIONS.resolve("templates.yml"), "{}\n");
-            Files.writeString(DEFINITIONS.resolve("jobs/customers.yml"), """
-                    jobCode: e5_file_to_rest
-                    source: {connectionRef: drops, path: "customers_*.csv"}
-                    destination: {connectionRef: crm_api, path: "/customers/{{id}}", method: PUT}
-                    transform:
-                      mapping:
-                        id: customer_id
-                        email: email
-                        signup: {path: signup, transform: timestamp}
-                      recordKeyPath: customer_id
-                    tracking: {writeLogScope: none, logPayloads: true}
+            Files.writeString(DEFINITIONS.resolve("job_types.json"),
+                    "{\"FILE_TO_REST\": {\"source\": \"file\", \"destination\": \"rest_api\"}}\n");
+            Files.writeString(DEFINITIONS.resolve("templates.json"), "{}\n");
+            Files.writeString(DEFINITIONS.resolve("jobs/customers.json"), """
+                    {
+                      "jobName": "e5_file_to_rest",
+                      "source": {"connectionRef": "drops", "path": "customers_*.csv"},
+                      "destination": {"connectionRef": "crm_api", "path": "/customers/{{id}}", "method": "PUT"},
+                      "transform": {
+                        "mapping": {"id": "customer_id", "email": "email", "signup": {"path": "signup", "transform": "timestamp"}},
+                        "recordKeyPath": "customer_id"
+                      },
+                      "tracking": {"writeLogScope": "none", "logPayloads": true}
+                    }
                     """);
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);

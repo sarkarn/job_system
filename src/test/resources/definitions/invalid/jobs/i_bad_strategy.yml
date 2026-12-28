@@ -1,5 +1,0 @@
-jobCode: bad_strategy
-source: {connectionRef: warehouse_pg, table: crm.customers, keyColumn: id}
-destination: {connectionRef: warehouse_pg, table: customers, keyColumns: [id]}
-incremental: {field: updated_at, initial: "2000-01-01"}
-errorHandling: {strategy: give_up}

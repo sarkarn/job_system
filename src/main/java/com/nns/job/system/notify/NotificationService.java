@@ -40,19 +40,19 @@ public class NotificationService implements RunListener {
             return;
         }
         try {
-            notifier.send(build(job.jobCode(), settings, run));
+            notifier.send(build(job.jobName(), settings, run));
         } catch (Exception ex) {
-            log.warn("Could not send the notification for run {} of job '{}': {}", run.getId(), job.jobCode(),
+            log.warn("Could not send the notification for run {} of job '{}': {}", run.getId(), job.jobName(),
                     ex.toString());
         }
     }
 
-    private Notification build(String jobCode, NotificationSettings settings, JobInstance run) {
-        String title = settings.subject() != null ? settings.subject() : jobCode;
+    private Notification build(String jobName, NotificationSettings settings, JobInstance run) {
+        String title = settings.subject() != null ? settings.subject() : jobName;
         String subject = "[" + environment + "] " + title + ": run " + run.getId() + " " + run.getStatus();
 
         StringBuilder body = new StringBuilder()
-                .append("Job: ").append(jobCode).append('\n')
+                .append("Job: ").append(jobName).append('\n')
                 .append("Run: ").append(run.getId()).append(" (").append(run.getTriggerSource()).append(")\n")
                 .append("Environment: ").append(environment).append('\n')
                 .append("Status: ").append(run.getStatus()).append('\n')

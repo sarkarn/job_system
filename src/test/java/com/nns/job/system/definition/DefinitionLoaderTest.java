@@ -25,22 +25,26 @@ class DefinitionLoaderTest {
             .withProperty("customers.api.url", "https://customers.example.com");
 
     private List<ResolvedJob> load(String folder, String environment) {
+        return loadAll(folder, environment).pipelineJobs();
+    }
+
+    private DefinitionLoader.Loaded loadAll(String folder, String environment) {
         return new DefinitionLoader(new PathMatchingResourcePatternResolver(), "classpath:definitions/" + folder + "/",
                 environment, properties, connectors).load();
     }
 
     private static ResolvedJob job(List<ResolvedJob> jobs, String code) {
-        return jobs.stream().filter(j -> j.jobCode().equals(code)).findFirst().orElseThrow();
+        return jobs.stream().filter(j -> j.jobName().equals(code)).findFirst().orElseThrow();
     }
 
     @Test
     void loadsEveryJob_withItsJobTypeAndDefaultTemplate() {
         List<ResolvedJob> jobs = load("valid", "local");
 
-        assertThat(jobs).extracting(ResolvedJob::jobCode).containsExactly("customers", "orders");
+        assertThat(jobs).extracting(ResolvedJob::jobName).containsExactly("customers", "orders");
         ResolvedJob customers = job(jobs, "customers");
         assertThat(customers.jobType()).isEqualTo("REST_API_TO_POSTGRES");
-        assertThat(customers.file()).isEqualTo("jobs/customers.yml");
+        assertThat(customers.file()).isEqualTo("jobs/customers.json");
         // From the job type's default template:
         assertThat(customers.definition().performance().maxAttempts()).isEqualTo(4);
         assertThat(customers.definition().performance().rateLimitPerMinute()).isEqualTo(600);
@@ -91,32 +95,60 @@ class DefinitionLoaderTest {
     void invalidDefinitions_areAllReported_withFileJobAndField() {
         assertThatThrownBy(() -> load("invalid", "local"))
                 .isInstanceOfSatisfying(DefinitionException.class, ex -> assertThat(ex.problems()).satisfiesExactlyInAnyOrder(
-                        p -> assertThat(p).startsWith("jobs/a_bad_paging.yml (job 'bad_paging'): source: pagination")
+                        p -> assertThat(p).startsWith("jobs/a_bad_paging.json (job 'bad_paging'): source: pagination")
                                 .contains("pagination.type must be none, page_number or next_link; was 'cursor'"),
-                        p -> assertThat(p).startsWith("jobs/b_typo.yml (job 'typo'): performance")
+                        p -> assertThat(p).startsWith("jobs/b_typo.json (job 'typo'): performance")
                                 .contains("pageSzie"),
-                        p -> assertThat(p).startsWith("jobs/c_unknown_connection.yml (job 'unknown_connection'): ")
+                        p -> assertThat(p).startsWith("jobs/c_unknown_connection.json (job 'unknown_connection'): ")
                                 .contains("source.connectionRef: unknown connection 'nope'"),
-                        p -> assertThat(p).startsWith("jobs/d_duplicate_2.yml (job 'twice'): ")
-                                .contains("also used by jobs/d_duplicate_1.yml"),
-                        p -> assertThat(p).startsWith("jobs/e_missing_placeholder.yml (job 'missing_placeholder'): source.path")
+                        p -> assertThat(p).startsWith("jobs/d_duplicate_2.json (job 'twice'): ")
+                                .contains("also used by jobs/d_duplicate_1.json"),
+                        p -> assertThat(p).startsWith("jobs/e_missing_placeholder.json (job 'missing_placeholder'): source.path")
                                 .contains("orders.path"),
-                        p -> assertThat(p).startsWith("jobs/f_bad_table.yml (job 'bad_table'): destination: ")
+                        p -> assertThat(p).startsWith("jobs/f_bad_table.json (job 'bad_table'): destination: ")
                                 .contains("not a valid SQL name"),
-                        p -> assertThat(p).startsWith("jobs/g_watermark_without_incremental.yml (job 'watermark_without_incremental'): ")
+                        p -> assertThat(p).startsWith("jobs/g_watermark_without_incremental.json (job 'watermark_without_incremental'): ")
                                 .contains("{{watermark}} is used but the job has no incremental section"),
-                        p -> assertThat(p).startsWith("jobs/h_bad_initial.yml (job 'bad_initial'): ")
+                        p -> assertThat(p).startsWith("jobs/h_bad_initial.json (job 'bad_initial'): ")
                                 .contains("incremental.initial 'last tuesday' is not a valid timestamp"),
-                        p -> assertThat(p).startsWith("jobs/i_bad_strategy.yml (job 'bad_strategy'): ")
+                        p -> assertThat(p).startsWith("jobs/i_bad_strategy.json (job 'bad_strategy'): ")
                                 .contains("errorHandling.strategy must be continue_on_error or fail_fast"),
-                        p -> assertThat(p).startsWith("jobs/j_incremental_column.yml (job 'incremental_not_a_column'): ")
+                        p -> assertThat(p).startsWith("jobs/j_incremental_column.json (job 'incremental_not_a_column'): ")
                                 .contains("incremental.field: columns must include incremental.field 'updated_at'"),
-                        p -> assertThat(p).startsWith("jobs/k_rest_incremental_without_watermark.yml (job 'rest_incremental_without_watermark'): ")
+                        p -> assertThat(p).startsWith("jobs/k_rest_incremental_without_watermark.json (job 'rest_incremental_without_watermark'): ")
                                 .contains("incremental.field: the job is incremental, so put {{watermark}} in source params")));
     }
 
     @Test
     void missingFolder_meansNoJobs() {
         assertThat(load("does-not-exist", "local")).isEmpty();
+    }
+
+    @Test
+    void javaJobs_areDefinedByTheirFile_severalToAFile_withEnvironmentOverrides() {
+        List<DefinitionLoader.JavaJob> local = loadAll("java", "local").javaJobs();
+
+        assertThat(local).extracting(job -> job.definition().jobName()).containsExactly("nightly_export", "paused");
+        JavaJobDefinition nightly = local.getFirst().definition();
+        assertThat(nightly.factory()).isEqualTo("exportTasks");
+        assertThat(nightly.description()).isEqualTo("Exports yesterday's orders");
+        assertThat(nightly.enabled()).isTrue();
+        assertThat(nightly.schedule().enabledIn("dev")).isTrue();
+        assertThat(nightly.notification().to()).containsExactly("owners@example.com");
+        assertThat(local.getFirst().file()).isEqualTo("jobs/java_jobs.json");
+        assertThat(local.get(1).definition().schedule().enabledIn("dev")).as("schedule.enabled: false").isFalse();
+
+        assertThat(loadAll("java", "dev").javaJobs().getFirst().definition().enabled()).isFalse();
+    }
+
+    @Test
+    void badJsonFiles_areReported() {
+        assertThatThrownBy(() -> loadAll("java_invalid", "local"))
+                .isInstanceOfSatisfying(DefinitionException.class, ex -> assertThat(ex.problems()).satisfiesExactly(
+                        p -> assertThat(p).startsWith("jobs/a_duplicate_key.json: cannot read: ").contains("factory"),
+                        p -> assertThat(p).startsWith("jobs/b_nothing.json (job 'no_factory_or_source'): ")
+                                .contains("source is required"),
+                        p -> assertThat(p).isEqualTo("jobs/c_jobs_and_more.json: a file of several jobs holds only"
+                                + " {\"jobs\": [...]}")));
     }
 }

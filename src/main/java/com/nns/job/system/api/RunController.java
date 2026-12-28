@@ -7,7 +7,6 @@ import com.nns.job.system.core.RunControl;
 import com.nns.job.system.core.error.RunNotFoundException;
 import com.nns.job.system.db.entity.JobInstance;
 import com.nns.job.system.service.JobInstanceService;
-import com.nns.job.system.service.JobService;
 import com.nns.job.system.service.JobTaskInstanceService;
 import com.nns.job.system.service.WriteLogService;
 import org.springframework.http.ResponseEntity;
@@ -31,7 +30,7 @@ public class RunController {
     }
 
     /** GET /api/runs/{id}/definition. */
-    public record RunDefinition(Long runId, String jobCode, String definitionHash, Map<String, Object> definition) {
+    public record RunDefinition(Long runId, String jobName, String definitionHash, Map<String, Object> definition) {
     }
 
     static final int MAX_FAILURES = 1000;
@@ -39,19 +38,17 @@ public class RunController {
     private final JobRunner jobRunner;
     private final JobInstanceService runs;
     private final JobTaskInstanceService tasks;
-    private final JobService jobService;
     private final ActiveRuns activeRuns;
     private final WriteLogService writeLog;
     private final DefinitionSnapshots snapshots;
 
     public RunController(JobRunner jobRunner, JobInstanceService runs, JobTaskInstanceService tasks,
-                         JobService jobService, ActiveRuns activeRuns, WriteLogService writeLog,
+                         ActiveRuns activeRuns, WriteLogService writeLog,
                          DefinitionSnapshots snapshots) {
         this.snapshots = snapshots;
         this.jobRunner = jobRunner;
         this.runs = runs;
         this.tasks = tasks;
-        this.jobService = jobService;
         this.activeRuns = activeRuns;
         this.writeLog = writeLog;
     }
@@ -62,7 +59,7 @@ public class RunController {
         JobInstance run = find(runId);
         Optional<RunControl> control = activeRuns.get(runId);
         Boolean cancelRequested = control.map(RunControl::isCancelled).filter(Boolean::booleanValue).orElse(null);
-        return RunSummary.of(jobService.getById(run.getJobId()).getCode(), run, cancelRequested,
+        return RunSummary.of(run.getJobName(), run, cancelRequested,
                 tasks.findByJobInstanceId(runId));
     }
 
@@ -70,13 +67,13 @@ public class RunController {
     @GetMapping("/api/runs/{runId}/definition")
     public RunDefinition definition(@PathVariable Long runId) {
         JobInstance run = find(runId);
-        String jobCode = jobService.getById(run.getJobId()).getCode();
+        String jobName = run.getJobName();
         if (run.getDefinitionHash() == null) {
             throw new RunNotFoundException(runId, "it has no stored definition (jobs written in code have none)");
         }
         Map<String, Object> definition = snapshots.find(run.getDefinitionHash())
                 .orElseThrow(() -> new RunNotFoundException(runId, "its definition is no longer stored"));
-        return new RunDefinition(runId, jobCode, run.getDefinitionHash(), definition);
+        return new RunDefinition(runId, jobName, run.getDefinitionHash(), definition);
     }
 
     /** The run's failed records and batches, oldest first. */
@@ -92,7 +89,7 @@ public class RunController {
     public ResponseEntity<RunSummary> resume(@PathVariable Long runId) {
         JobRunner.StartedRun started = jobRunner.resume(runId);
         JobInstance run = find(started.runId());
-        return accepted(jobService.getById(run.getJobId()).getCode(), started.runId(), runs);
+        return accepted(run.getJobName(), started.runId(), runs);
     }
 
     /**
@@ -103,7 +100,7 @@ public class RunController {
     public ResponseEntity<RunSummary> replay(@PathVariable Long runId) {
         JobRunner.StartedRun started = jobRunner.replay(runId);
         JobInstance run = find(started.runId());
-        return accepted(jobService.getById(run.getJobId()).getCode(), started.runId(), runs);
+        return accepted(run.getJobName(), started.runId(), runs);
     }
 
     /** Asks the run to stop; it ends CANCELLED once its tasks have stopped. Answers 202. */
@@ -115,11 +112,11 @@ public class RunController {
                 .body(run(runId));
     }
 
-    static ResponseEntity<RunSummary> accepted(String jobCode, Long runId, JobInstanceService runs) {
+    static ResponseEntity<RunSummary> accepted(String jobName, Long runId, JobInstanceService runs) {
         JobInstance run = runs.findById(runId).orElseThrow(() -> new RunNotFoundException(runId));
         return ResponseEntity.accepted()
                 .location(URI.create("/api/runs/" + runId))
-                .body(RunSummary.of(jobCode, run));
+                .body(RunSummary.of(jobName, run));
     }
 
     private JobInstance find(Long runId) {

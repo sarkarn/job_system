@@ -33,14 +33,15 @@ public class JobInstanceServiceImpl implements JobInstanceService {
 
     @Override
     @Transactional
-    public JobInstance startRun(JobInstance run, String jobCode, LongConsumer onCreated) {
+    public JobInstance startRun(JobInstance run, String jobName, LongConsumer onCreated) {
         JobInstance saved = jobInstanceRepository.saveAndFlush(run);
         run.setId(saved.getId());
-        // Atomic on every database: of two runs claiming at once, the second sees the first's id and updates nothing.
-        int claimed = jdbc.update("UPDATE job SET running_instance_id = ? WHERE id = ? AND running_instance_id IS NULL",
-                saved.getId(), run.getJobId());
+        // Of two runs claiming at once, the second waits for the first and inserts nothing. ON CONFLICT
+        // rather than a key violation, which would abort the transaction before we can say who holds it.
+        int claimed = jdbc.update("INSERT INTO job_lock (job_name, run_id, claimed_at) VALUES (?, ?, CURRENT_TIMESTAMP)"
+                + " ON CONFLICT DO NOTHING", run.getJobName(), saved.getId());
         if (claimed == 0) {
-            throw new JobAlreadyRunningException(jobCode, runningRunId(run.getJobId()).orElse(null));
+            throw new JobAlreadyRunningException(jobName, runningRunId(run.getJobName()).orElse(null));
         }
         jdbc.update("UPDATE job_instance SET heartbeat_at = CURRENT_TIMESTAMP WHERE id = ?", saved.getId());
         onCreated.accept(saved.getId());
@@ -51,7 +52,7 @@ public class JobInstanceServiceImpl implements JobInstanceService {
     @Transactional
     public JobInstance finishRun(JobInstance run) {
         jobInstanceRepository.save(run);
-        releaseJob(run.getJobId(), run.getId());
+        releaseJob(run.getJobName(), run.getId());
         return run;
     }
 
@@ -66,13 +67,13 @@ public class JobInstanceServiceImpl implements JobInstanceService {
     }
 
     @Override
-    public Optional<JobInstance> findLatestRun(Long jobId) {
-        return jobInstanceRepository.findFirstByJobIdAndDryRunFalseOrderByIdDesc(jobId);
+    public Optional<JobInstance> findLatestRun(String jobName) {
+        return jobInstanceRepository.findFirstByJobNameAndDryRunFalseOrderByIdDesc(jobName);
     }
 
     @Override
-    public List<JobInstance> recentRuns(Long jobId, int limit) {
-        return jobInstanceRepository.findByJobIdOrderByIdDesc(jobId, Limit.of(limit));
+    public List<JobInstance> recentRuns(String jobName, int limit) {
+        return jobInstanceRepository.findByJobNameOrderByIdDesc(jobName, Limit.of(limit));
     }
 
     @Override
@@ -81,14 +82,14 @@ public class JobInstanceServiceImpl implements JobInstanceService {
     }
 
     @Override
-    public Optional<String> lastWatermark(Long jobId) {
-        return jobInstanceRepository.findFirstByJobIdAndDryRunFalseAndNewWatermarkIsNotNullOrderByIdDesc(jobId)
+    public Optional<String> lastWatermark(String jobName) {
+        return jobInstanceRepository.findFirstByJobNameAndDryRunFalseAndNewWatermarkIsNotNullOrderByIdDesc(jobName)
                 .map(JobInstance::getNewWatermark);
     }
 
     @Override
-    public Optional<Long> runningRunId(Long jobId) {
-        return jdbc.queryForList("SELECT running_instance_id FROM job WHERE id = ?", Long.class, jobId).stream()
+    public Optional<Long> runningRunId(String jobName) {
+        return jdbc.queryForList("SELECT run_id FROM job_lock WHERE job_name = ?", Long.class, jobName).stream()
                 .filter(java.util.Objects::nonNull).findFirst();
     }
 
@@ -110,7 +111,7 @@ public class JobInstanceServiceImpl implements JobInstanceService {
         run.setEndTime(now);
         run.setLastModifiedDateTime(now);
         jobInstanceRepository.save(run);
-        releaseJob(run.getJobId(), runId);
+        releaseJob(run.getJobName(), runId);
         return true;
     }
 
@@ -148,13 +149,12 @@ public class JobInstanceServiceImpl implements JobInstanceService {
 
     @Override
     public int releaseOrphanClaims() {
-        return jdbc.update("UPDATE job SET running_instance_id = NULL WHERE running_instance_id IS NOT NULL"
-                + " AND NOT EXISTS (SELECT 1 FROM job_instance ji WHERE ji.id = job.running_instance_id"
-                + " AND ji.status = 'RUNNING')");
+        return jdbc.update("DELETE FROM job_lock WHERE NOT EXISTS (SELECT 1 FROM job_instance ji"
+                + " WHERE ji.id = job_lock.run_id AND ji.status = 'RUNNING')");
     }
 
     @Override
-    public void releaseJob(Long jobId, Long runId) {
-        jdbc.update("UPDATE job SET running_instance_id = NULL WHERE id = ? AND running_instance_id = ?", jobId, runId);
+    public void releaseJob(String jobName, Long runId) {
+        jdbc.update("DELETE FROM job_lock WHERE job_name = ? AND run_id = ?", jobName, runId);
     }
 }

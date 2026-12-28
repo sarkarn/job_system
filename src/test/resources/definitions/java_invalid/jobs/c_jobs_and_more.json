@@ -1,0 +1,4 @@
+{
+  "jobs": [{"jobName": "x", "factory": "t"}],
+  "extra": 1
+}

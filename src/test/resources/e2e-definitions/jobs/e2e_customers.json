@@ -1,0 +1,36 @@
+{
+  "jobName": "e2e_customers",
+  "description": "Customers, page-number paging; one record has no email",
+  "source": {
+    "connectionRef": "shop_api",
+    "path": "/customers",
+    "recordsPath": "data",
+    "pagination": {
+      "type": "page_number",
+      "sizeParam": "page_size",
+      "totalPagesPath": "meta.total_pages"
+    }
+  },
+  "destination": {
+    "connectionRef": "warehouse",
+    "table": "shop.customers",
+    "keyColumns": ["customer_id"]
+  },
+  "transform": {
+    "mapping": {
+      "customer_id": {
+        "path": "id",
+        "transform": "int"
+      },
+      "email": {
+        "path": "contact.email",
+        "transform": ["strip", "lower", "none_if_empty"]
+      },
+      "city": {
+        "path": "contact.city",
+        "default": "unknown"
+      }
+    },
+    "required": ["customer_id", "email"]
+  }
+}
