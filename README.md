@@ -3,7 +3,7 @@ This is a Job System application which can be used for executing different kind 
 Each Job can have one or more Task defined programaticcaly. The tasks are always executed concurrently. This is a generic job system solution. System allows to define one ore more job group. Each Job Group can have one or more jobs. Each job can have ore or more task.
 The job can be triggerred from Rest API end point which in tern can be integrated with any job scheduling system. The application can be extended to implement its own schedule.
 
-See [docs/ENHANCEMENT_PLAN.md](docs/ENHANCEMENT_PLAN.md) for the roadmap.
+To add a job, follow [docs/JOB_ONBOARDING_GUIDE.md](docs/JOB_ONBOARDING_GUIDE.md). See [docs/ENHANCEMENT_PLAN.md](docs/ENHANCEMENT_PLAN.md) for the roadmap.
 
 # Running locally
 Requires Java 21 and Docker.
