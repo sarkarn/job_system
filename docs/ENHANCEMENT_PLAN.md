@@ -5,7 +5,7 @@ This plan turns the job system from a code-only parallel task runner into a job 
 - **Task jobs** work as they do today: tasks written in Java run in parallel.
 - **Pipeline jobs** are defined in config. Each one reads from a source, transforms the records and writes them to a destination, one page at a time. Java is needed only when config can't express the job.
 
-Most of the ideas come from the `functionapp_based` proof of concept. The application stays on Spring Boot.
+Most of the ideas in Phases 0–5 come from the `functionapp_based` proof of concept, and those in Phases 6 and 7 from the Cronicle scheduler. The application stays on Spring Boot.
 
 ---
 
@@ -299,6 +299,75 @@ Still open:
 
 ---
 
+### Phases 6 and 7: ideas from Cronicle
+
+Phases 6 and 7 borrow from [Cronicle](https://github.com/jhuckaby/Cronicle), a multi-server job scheduler. We take ideas only: Cronicle v1 reaches end of life on 31 December 2026, and nothing here depends on it.
+
+What we already have, and don't need from Cronicle:
+- Cron schedules enabled per environment.
+- One run per job across all nodes; an overlapping schedule fire is skipped.
+- Retries with backoff, cancel, email notifications, API keys and metrics.
+- Failover across nodes: heartbeats and ShedLock.
+- Re-running from a chosen point: the watermark override does per job what Cronicle's "Time Machine" does.
+
+Left out on purpose:
+
+| Cronicle feature | Why not |
+|---|---|
+| Plugins in any language (JSON over stdin and stdout) | Running arbitrary processes brings sandboxing and security work. Revisit only if teams outside Java need to add jobs. |
+| Choosing a node per run (least CPU, round robin) and multiplexing (run on every node) | Needs a queue in the database that nodes claim runs from; see "Still open" under Phase 5. |
+| CPU and memory limits per job | Jobs are threads in one JVM, so per-job CPU and memory can't be measured reliably. |
+| Detached mode (jobs that survive a restart) | A restart cancels runs in progress and records them `CANCELLED`, and pipeline runs can then be resumed from their last page. Java runs can't be resumed, but they can be started again. |
+| Web UI | Already listed under Phase 5 as still open. |
+
+Every new field below is checked when definitions are loaded, so a mistake stops startup, or fails `POST /api/definitions/reload` with 422, like any other definition problem.
+
+---
+
+### Phase 6: Scheduling and run control
+
+**Goal:** jobs can depend on each other, missed or overlapping schedule slots are handled on purpose, and the outcome of runs reaches other systems without anyone reading the API.
+
+| ID | Task | Size |
+|---|---|---|
+| 6.1 | **Per-job timeout and time zone.** A job's `"timeoutMinutes"` (Java and pipeline jobs) replaces `job-system.runs.max-duration` for that job. It may be longer or shorter than the global limit. It is counted the same way, from the start request, except that a `QUEUED` run (6.2) counts from when it gets the job's claim. `schedule.timeZone` is an IANA zone (`"Europe/London"`, default `UTC`) used by the job's `CronTrigger`, so a 02:00 job stays at 02:00 local time across daylight-saving changes. An unknown zone is a definition problem. | S |
+| 6.2 | **Queue instead of skip.** `"onOverlap": "skip"` (the default, today's behaviour) or `"queue"`, with `"queueLimit"` (default 1). In `queue` mode, a start while the job is running is recorded as a run with new status `QUEUED`, and the API answers 202 with that run's id instead of 409. When the running run ends, the transaction that releases its `JOB_LOCK` row hands the claim to the oldest queued run. The node that finished the run then starts it on its run pool. If that node dies between the two steps, the sweeper finds a `QUEUED` run that holds the claim but hasn't started, and starts it. A queued run can be cancelled. Past `queueLimit`, a start is refused with 409, as now. `GET /api/jobs` shows the queue length.<br>`QUEUED` (waiting for the job) is different from a run waiting for a slot in the run pool, which shows as `RUNNING` today. Adding a status touches every check for `RUNNING`, about 30 places: `RunStatus.finished()`, the sweeper, heartbeats, cancel, resume and retention. Each one needs a decision on how it treats `QUEUED`. | M |
+| 6.3 | **Catch-up for missed schedule slots.** `schedule.catchUp: true` (default false). Scheduled runs record the slot they were fired for (`JOB_INSTANCE.scheduled_for`). At startup and after a reload, one node (under ShedLock) checks each job that is enabled, scheduled in this environment and not paused (7.5). It finds the job's latest slot within `schedule.catchUpWindow` (ISO duration, default `P1D`). If no run of the job had started or was running at that slot's time, it starts one run with trigger `CATCH_UP` for that slot. A slot skipped because the job was still running therefore isn't caught up: that skip was on purpose. It starts one run, not one per missed slot: pipeline jobs pick up all missed records through their watermark. `RunContext` gets `scheduledFor`, so a Java job can process "yesterday" correctly when it runs late. | M |
+| 6.4 | **Chain reactions.** `"onSuccess"`, `"onPartial"` and `"onFailure"` each list job names to start when a run ends with that status, with trigger `CHAIN`. Runs record the run that triggered them (`JOB_INSTANCE.triggered_by_run_id`); `GET /api/runs/{id}` shows both directions. Load-time checks: every named job exists, and the three lists taken together have no cycle, so a job can't chain to itself as a retry. A chained job that is already running follows its `onOverlap` policy. A chained start that is refused (the target is disabled, already running with `skip`, or paused) is logged and sent as a `LAUNCH_FAILED` webhook (6.5). Dry runs, replays and cancelled runs don't chain. A resumed run chains when it ends, so a run that failed and is then resumed successfully fires `onFailure` first and `onSuccess` later. Passing values to the next job comes with run parameters (7.1). | M |
+| 6.5 | **Webhook notifier.** `notification.webhooks`: a list of `{url, on, headers}`. Events are `RUN_STARTED`, `RUN_FINISHED` (filtered by status through `on`) and `LAUNCH_FAILED`. `LAUNCH_FAILED` covers an automatic start (schedule, catch-up or chain) that couldn't happen: the run pool is full, or the job or its group is disabled, or the target of a chain refused the start. A schedule fire skipped under `"onOverlap": "skip"` is intended, so it isn't a launch failure. It sends a JSON POST with job name, run id, status, trigger, environment, start and end times, duration, record counts, failure reason and a link to the run (new property `job-system.public-url`). It never sends record data. Header values may be `{"secret": ...}`, and URLs and headers are masked in `GET /api/jobs/{jobName}` and in logs, like other credentials. Requests are sent off the run's thread, with timeouts and up to 3 attempts. A failed webhook is logged and never changes the run. It is a new `Notifier`, next to `EmailNotifier`. | M |
+| 6.6 | **Job statistics.** `GET /api/jobs/{jobName}/stats?last=50`. It returns runs by status, success rate, average and 95th-percentile duration, average records read, loaded and failed, and the time of the last successful run. Dry runs and replays are left out unless `includeDryRuns=true`. The figures are computed in Java from the last N rows of `JOB_INSTANCE`, so they work the same on H2 and Postgres and need no new table. | S |
+
+**Done when:**
+- A job with `"schedule": {"cron": "0 0 2 * * *", "timeZone": "Europe/London"}` fires at 02:00 London time in both winter and summer.
+- A run longer than its job's `timeoutMinutes` ends `CANCELLED`, while other jobs keep the global limit.
+- With `"onOverlap": "queue"`, a second start while the job runs returns 202 and a `QUEUED` run, which runs when the first ends, including when the first run's node crashed.
+- A job with `catchUp` whose 02:00 slot fell while the application was stopped runs once after startup, with trigger `CATCH_UP` and `scheduled_for` set to 02:00.
+- A → B on success: a `SUCCEEDED` run of A starts B, and B's run points back at A's. A cycle A → B → A is reported when the definitions are loaded.
+- A `FAILED` run POSTs to its webhook once; a webhook that answers 500 three times is logged, and the run's status is unchanged.
+
+---
+
+### Phase 7: Parameters, visibility and access
+
+**Goal:** a run can be told what to work on, people can follow a run without server access, and the API knows who did what.
+
+| ID | Task | Size |
+|---|---|---|
+| 7.1 | **Run parameters.** A job declares `"parameters": {"region": {"type": "string", "allowed": ["EU", "US"], "default": "EU", "description": "..."}, "asOf": {"type": "date", "required": true}}`. Types are `string`, `int`, `decimal`, `bool`, `date` and `timestamp`. A parameter is either required or has a default, not both. `POST /api/jobs/{jobName}/runs` takes `{"parameters": {...}}` and answers 400 naming the parameter that is missing, unknown or of the wrong type. Scheduled and catch-up runs use the defaults, so a job with a required parameter can't have a schedule (checked at load time). Parameters travel in `RunOptions`, and declared parameters must pass `checkOptions`, which today refuses every option a job doesn't support. A chain can pass values: `"onSuccess": [{"job": "load_marts", "parameters": {"region": "{{param.region}}"}}]`. Plain job names, as in 6.4, still work. A chain must supply every required parameter of its target (checked at load time). Parameters are stored on the run (`JOB_INSTANCE.parameters`, JSON), and resume and replay reuse them. Java jobs read them from `RunContext.parameters()`. Pipeline jobs use `{{param.name}}` in REST `path`, `params`, `headers` and `body`, and in file `path`, but never in SQL identifiers such as `table`. Parameters must not carry secrets; the guide says so. | L |
+| 7.2 | **Live progress and run logs.** Tasks get a `progress(fraction, message)` handle. Pipeline tasks report files done out of files found (file source), or pages out of a total when the source gives one. That needs an optional total on `Page`, which the REST connector fills from `totalPagesPath`. Progress is stored on `JOB_TASK_INSTANCE`, and the run's progress is the mean of its tasks'. A Logback appender keyed on the `runId` MDC value writes the run's log lines at INFO and above to `JOB_RUN_LOG(run_id, seq, logged_at, level, logger, message)`, at most `job-system.run-log.max-lines` (5,000) per run, with a final line saying how many were dropped. It captures only the application's own loggers by default (`job-system.run-log.loggers=com.nns.job.system`, plus the packages of the job's own beans). Library loggers can include data: a Postgres constraint error, for example, quotes the key value. Writes are batched on a separate thread with no MDC, so the appender's own database writes are never captured. `GET /api/runs/{id}/log?after={seq}` lets a client follow a run. Retention deletes the logs with their runs. Log messages follow the existing rule: never record values. | L |
+| 7.3 | **Job groups** (Cronicle's "Categories"). `groups.json` defines groups: `{"finance": {"description", "enabled", "maxConcurrent", "notification"}}`. A job joins one with `"group": "finance"`, and `environments/<env>.json` can override groups under a `"groups"` key. A disabled group disables its jobs, and the 409 says the group is disabled. A group's `notification` applies to its jobs that have none of their own. `maxConcurrent` caps the group's running jobs across all nodes. The claim locks the group's `JOB_GROUP_LOCK` row (created when definitions are loaded) and counts the group's `JOB_LOCK` rows (new `group_name` column) in the same transaction. Over the cap, the start follows the job's `onOverlap` policy. A run queued for its group's cap, not its own job, is handed on when any run of the group ends, which extends the hand-off in 6.2. `GET /api/jobs?group=finance` filters by group. | M |
+| 7.4 | **API key roles and an audit log.** Keys get a name and a role: `job-system.security.api-keys[n].name`, `.role`, `.key`, with the key itself from an environment variable or secret. The plain `JOB_API_KEYS` list keeps working, as `ADMIN` keys named `key-1`, `key-2` and so on. Roles: `READ` (GET requests only), `OPERATE` (also start, cancel, resume, replay, pause) and `ADMIN` (also reload definitions). A request outside its key's role gets 403. Runs record who started them (`JOB_INSTANCE.started_by`: the key's name, `scheduler`, or the triggering run). `JOB_AUDIT(id, at, actor, action, job_name, run_id, outcome, details)` records every change made with a valid key, including those refused with 403, and is shown by `GET /api/audit?jobName=&since=`. Requests with an unknown key (401) are counted in a metric, not audited, since they have no actor. In `local`, where the API is open, the actor is `anonymous`. Audit rows are kept for `job-system.audit.keep` (365 days), longer than runs. The key itself is never logged or stored. | M |
+| 7.5 | **Pausing at run time.** `POST /api/scheduler/pause` and `/resume` pause or resume all schedules. `POST /api/jobs/{jobName}/pause` and `/resume` do the same for one job, with an optional reason. State lives in `JOB_PAUSE(job_name, paused_by, paused_at, reason)`, where a null `job_name` means the whole scheduler, so every node sees it. A paused job doesn't start by itself: no schedule fire, catch-up or chain starts it, though it can still be started through the API. A `catchUp` job catches up on resume. Each automatic start reads `JOB_PAUSE` (one small query), so all nodes agree at once. Pausing is runtime state, not a definition change: a reload doesn't clear it, and `GET /api/jobs` shows it with who paused it and why. | S |
+
+**Done when:**
+- A run started with `{"parameters": {"region": "APAC"}}` against `allowed: ["EU", "US"]` is refused with 400 naming `region`, and a run with `"EU"` calls the API with `?region=EU`.
+- `GET /api/runs/{id}/log?after=0` shows a running Java job's lines as they are written, and progress reaches 1.0 when the run ends.
+- With `"maxConcurrent": 1` on a group, a second job of that group is refused (or queued) while the first runs, on any node.
+- A `READ` key gets 403 on `POST /api/jobs/{jobName}/runs`, and the refusal appears in `GET /api/audit` with the key's name.
+- A paused job skips its 02:00 slot, can still be started through the API, and appears as paused in `GET /api/jobs` after a reload.
+
+---
+
 ## 4. Testing strategy
 
 | Level | Tools | What it covers |
@@ -335,6 +404,19 @@ JOB, JOB_GROUP       dropped: jobs are defined in JSON files only               
 
 All times are `TIMESTAMP WITH TIME ZONE` (UTC instants), except in `SHEDLOCK`.
 
+Planned in Phases 6 and 7, as new migrations (`V2__...` onwards), since V1 has been applied in the local database and may be applied elsewhere:
+
+```
+JOB_INSTANCE         + scheduled_for, triggered_by_run_id; status QUEUED           (Phase 6)
+                     + parameters (JSON), started_by                                (Phase 7)
+JOB_TASK_INSTANCE    + progress, progress_message                                   (Phase 7)
+JOB_LOCK             + group_name                                                   (Phase 7)
+JOB_GROUP_LOCK       new: one row per group, locked to enforce maxConcurrent        (Phase 7)
+JOB_RUN_LOG          new                                                            (Phase 7)
+JOB_AUDIT            new                                                            (Phase 7)
+JOB_PAUSE            new                                                            (Phase 7)
+```
+
 ---
 
 ## 6. Risks and open questions
@@ -346,6 +428,10 @@ All times are `TIMESTAMP WITH TIME ZONE` (UTC instants), except in `SHEDLOCK`.
 | Which source and destination kinds come first? | Default is REST → Postgres, as in the proof of concept. The README also mentions file processing, so a CSV source can move up from Phase 5. |
 | Deploying on one node or several | Several nodes share the database since 5.4: heartbeats, cancel requests and ShedLock. Each node needs its own `job-system.runs.node-id`. |
 | Definitions in files or in the database | Files (D4). The loader sits behind an interface, so a database-backed loader can be added later. |
+| Chains form a loop, or one failure sets off many jobs (6.4) | Cycles are rejected at load time. A chained start obeys the target's `onOverlap` policy and its group's `maxConcurrent`, so a chain can't run a job twice at once. |
+| A queued run is lost when a node crashes (6.2) | The queue is in the database, not in memory. The sweeper hands the claim to the oldest queued run when it closes an abandoned run. |
+| Run parameters or run logs hold personal data (7.1, 7.2) | Parameters are for selecting work (a region, a date), not for carrying data, and must not carry secrets. Logs keep the rule that messages name types and lengths, never values. Both are deleted with their runs by retention. |
+| The run log grows too fast (7.2) | Only INFO and above, capped per run, and written in batches. Turned off with `job-system.run-log.enabled=false`. |
 
 ---
 
@@ -358,5 +444,7 @@ All times are `TIMESTAMP WITH TIME ZONE` (UTC instants), except in `SHEDLOCK`.
 | 2 Config-driven pipelines | 1 | ~2.5 weeks |
 | 3 Data correctness | 2 | ~2 weeks |
 | 4 Operations | 1 (4.1–4.3, 4.6 can start right after Phase 1); 2 (4.4, 4.5) | ~2 weeks |
+| 6 Scheduling and run control | 5 and JSON definitions (done) | ~2 weeks |
+| 7 Parameters, visibility and access | 6 (7.1 needs chains from 6.4 for passing values; 7.3 needs `onOverlap` from 6.2) | ~3 weeks |
 
 Phases 3 and 4 can run in parallel once Phase 2 is finished.
