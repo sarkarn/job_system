@@ -5,7 +5,7 @@ This plan turns the job system from a code-only parallel task runner into a job 
 - **Task jobs** work as they do today: tasks written in Java run in parallel.
 - **Pipeline jobs** are defined in config. Each one reads from a source, transforms the records and writes them to a destination, one page at a time. Java is needed only when config can't express the job.
 
-Most of the ideas in Phases 0–5 come from the `functionapp_based` proof of concept, and those in Phases 6 and 7 from the Cronicle scheduler. The application stays on Spring Boot.
+Most of the ideas in Phases 0–5 come from the `functionapp_based` proof of concept, and those in Phases 6 and 7 from the Cronicle scheduler. Phases 8 and 9 prepare the project for an open-source release, with a few small features taken from PowerJob and from working alongside Airflow. The application stays on Spring Boot.
 
 ---
 
@@ -19,6 +19,8 @@ Most of the ideas in Phases 0–5 come from the `functionapp_based` proof of con
 | D4 | Where job definitions live | **YAML files on the classpath or in an external folder** (`jobs/*.yml`), with Spring profiles for each environment | Files can be reviewed and diffed in git. The `JOB` table keeps a registry row for each job (id, code, active flag) so tracking rows have something to point to. |
 | D5 | Retry and rate limiting | **Our own `RetryPolicy` and `RateLimiter`** (changed in Phase 1; Resilience4j was the original choice) | We want our own executors, and each piece is about 60 lines. Our own code lets tests replace sleeping with a fake, and it honours `Retry-After` directly. Resilience4j can still be added later for a circuit breaker. |
 | D6 | Pipeline job inside the existing model | **`PipelineTask extends Task`** | A pipeline job is then just a job with one task, so it reuses the existing lifecycle, tracking and API with no second engine. |
+| D7 | Where connections are defined | **Separately, in `connections.json`, never inline in a job** (decided before Phase 8) | A connection is a reusable template for where data comes from or goes: set up once, used by many jobs. Inline connections would copy URLs and credentials into every job that uses them. |
+| D8 | Workflows with joins and branches | **Not built here** (decided before Phase 8) | Orchestrators such as Airflow already do dependencies, joins, branching and backfills. This system runs the jobs they call; chains (6.4) stay for simple "B after A". Phase 9 makes the API easy for an orchestrator to call. |
 
 ---
 
@@ -289,6 +291,7 @@ Still open:
 - A small UI for listing jobs and runs, viewing failures and starting runs.
 - SFTP file sources.
 - A queue between the API and the workers, if runs ever need to move between nodes.
+- Node tags: run a job only on nodes that can reach what it needs, such as a file share (deferred in Phase 8).
 
 
 ### After Phase 5: job definitions in JSON files only
@@ -383,6 +386,73 @@ Built as planned, with these differences:
 
 ---
 
+### Phases 8 and 9: open source and small features
+
+The project is to be released as open source, and it should be simple to use. "Simple" is judged by a newcomer in their first 15 minutes: clone it, start it, define a job, see it run. Phases 0–7 added many features (six definition files, 28 settings, chains, slots, catch-up, queueing, groups, pauses, roles, audit, parameters). Phase 8 makes them layered: the basics are obvious, and the advanced parts stay out of sight until someone needs them. Phase 9 then adds only small features that make jobs easier to write or easier to call.
+
+The project's one-line identity, for the README and the repository description:
+
+> A self-hosted service that runs resumable data jobs (REST, files, databases) defined in JSON, with run history, checkpoints and a REST API, so your scheduler or orchestrator (cron, Airflow, anything) just calls it.
+
+Considered and left out on purpose (ideas from [PowerJob](https://github.com/PowerJob/PowerJob) and others):
+
+| Idea | Why not |
+|---|---|
+| Workflows (DAGs) with joins, decision nodes and nested workflows | Airflow and similar orchestrators do this well (D8). Building it here would mean partial reruns, backfills, per-node timeouts and a graph UI: a second orchestrator to maintain. |
+| Map, MapReduce and broadcast execution (a run split across nodes, or one run on every node) | The most complexity for the fewest users: per-task claims and heartbeats, and runs that end only when every part ends. Revisit when one node is too slow for a job. |
+| Shell, Python and PowerShell processors | Running scripts from definitions is a large security surface in a public project. |
+| Loading job code from external jars at run time | Code would change without a release, review or tests. |
+| Connections written inline in a job | Connections are reusable templates (D7). |
+| Daily time-window schedules ("every 15 minutes from 08:00 to 18:00") | Rarely needed; cron covers most cases. `fixedDelay` (9.4) covers polling. |
+| Node tags (run a job only on nodes that can reach a file share or a VPN) | Matters only with several nodes. Deferred until someone needs it; see "Still open" under Phase 5. |
+
+---
+
+### Phase 8: Ready for open source
+
+**Goal:** a newcomer gets a job running in five minutes from the README alone, the docs grow with what they need, and the repository is safe and clear to publish.
+
+| ID | Task | Size |
+|---|---|---|
+| 8.1 | **Five-minute quickstart.** A `Dockerfile` and a `docker-compose.yml` that start Postgres and the app, from a published image or by building locally. A sample `definitions/` folder with a `connections.json` (one REST API and one local folder) and two jobs: a REST → file pipeline job and a small Java job. The REST connection must not need a key and must work offline, so the compose file also starts a small mock API with fixed sample data; a public API can change or go away. The README's first screen covers only: what it is (the identity above), `docker compose up`, starting the sample job with one `curl`, and reading its run and log. | M |
+| 8.2 | **Smallest set of definition files.** Required: the job files (`jobs/*.json`), plus `connections.json` once a job reads or writes data. Optional: `templates.json`, `job_types.json`, `groups.json` and `environments/<env>.json`. The loader already treats all but the job files as optional; this task makes the docs and the samples say so, and checks that every error about a missing connection, template, type or group names the file it should be in. Connections stay separate (D7). | S |
+| 8.3 | **Settings with good defaults.** Go through the 28 `job-system.*` settings: each has a default that suits a single node, and the docs list the few that must be set for production (the database and at least one API key) apart from the rest. The app logs a warning at startup when the API is open and the profile is not `local`. | S |
+| 8.4 | **Layered docs.** `README.md` becomes short: identity, quickstart, links. `docs/` gets four parts: **Getting started** (the quickstart in more detail, the first own job), **Concepts** (jobs, runs, tasks, connections, pipeline and Java jobs, schedules, statuses, resume and replay), **Advanced** (parameters, chains, queueing, catch-up, groups, pausing, roles and audit, webhooks, several nodes) and **Reference** (every definition field, every setting, the API, metrics, error messages). `JOB_ONBOARDING_GUIDE.md` and the README's current sections are split into these. This plan moves to `docs/design/`. | M |
+| 8.5 | **A stable API.** Every endpoint moves under `/api/v1`, so later changes can be made without breaking users. An OpenAPI document describes it (generated, if a generator supports Spring Boot 4, otherwise written by hand and checked by a test against the controllers). Errors stay RFC 9457 problem answers. | S |
+| 8.6 | **Project name and code layout.** Choose a project name. Rename the `com.nns.job.system` package and the Gradle group to it. Move the sample classes in `exec/` (`TestTask`, `TestJob…Callback`) into a clearly named `examples` package or module that the quickstart uses. Set version `0.1.0`. | S |
+| 8.7 | **Repository hygiene.** A `LICENSE` file that GitHub recognises. The README says MIT, but its text is a BSD-style licence with a placeholder (`[Name of Organisation]`); choose MIT or Apache-2.0 and use the standard text. `CONTRIBUTING.md` (build, test, code rules such as "errors name types and lengths, never values"), `SECURITY.md` (how to report a vulnerability), a code of conduct, and issue and pull request templates. CI on GitHub Actions: build and all tests on each push and pull request, with Postgres as a service container. A release workflow publishes the jar and the Docker image (GitHub Container Registry) for each version tag. Dependabot for Gradle and Actions. | M |
+| 8.8 | **Safe to publish.** Remove `git_key_setup` (it names a personal SSH key file) and add it to `.gitignore`. Scan the whole history for secrets and personal data (for example with gitleaks), including connection URLs, test data and references to private projects. Decide whether the public repository keeps this history or starts fresh from one commit; a fresh start also drops files already deleted. Commits use the author's GitHub noreply address if the personal email should stay private. | S |
+
+**Done when:**
+- On a clean machine with Docker, following only the README: `docker compose up`, one `curl`, and the sample job's run shows `SUCCEEDED` with its log lines, within five minutes and without network access beyond pulling images.
+- A job folder with just `jobs/my_job.json` and `connections.json` loads; removing a connection the job uses fails startup with a message that names `connections.json`.
+- Every endpoint answers under `/api/v1`, and the OpenAPI document matches the controllers (a test checks it).
+- CI is green on a pull request; pushing tag `v0.1.0` publishes the jar and the image.
+- GitHub shows the licence; a history scan finds no secrets or personal files.
+
+---
+
+### Phase 9: Small features
+
+**Goal:** common jobs need no pipeline and no Java, an orchestrator such as Airflow can start and follow runs safely, and alerts stay useful when a job keeps failing.
+
+| ID | Task | Size |
+|---|---|---|
+| 9.1 | **HTTP call jobs.** A job that makes one request instead of a pipeline: `"call": {"connection": "billing_api", "method": "POST", "path": "/days/{{param.asOf}}/close", "body": {...}, "expectStatus": [200, 202]}`. It uses the connection's base URL, auth, retries, rate limit and circuit breaker, and `{{param.x}}` as in 7.1 (encoded in the path). The run records the status code and duration. An unexpected status fails the run with the status, method and path as written, never the response body. | S |
+| 9.2 | **SQL statement jobs.** `"sql": {"connection": "warehouse", "statement": "CALL refresh_marts(:asOf)", "timeoutSeconds": 600}`. Run parameters are passed only as JDBC bind values (`:name`), never pasted into the SQL text. The statement runs in one transaction; the run records the rows affected. An error names the SQL state and error class, not the driver's message, which can quote values. | S |
+| 9.3 | **Orchestrator-friendly API.** Three parts: <br>**Idempotent starts.** `POST /api/v1/jobs/{jobName}/runs` takes an `Idempotency-Key` header. A repeat with the same key returns the run it started (200, not 202) instead of starting another, so an orchestrator's retry after a timeout can't start a job twice. The key is stored on the run (`JOB_INSTANCE.request_key`, unique per job) and kept as long as the run. The same key with different parameters is 422.<br>**Waiting for the end.** `GET /api/v1/runs/{id}?waitFor=PT30S` answers when the run ends or the wait is over, at most 60 seconds, as an async request so it holds no servlet thread; it rechecks the database each second, so it works whichever node runs the job.<br>**Run outputs.** A Java task calls `run.output("rowCount", n)`; a pipeline run outputs its record counts. Outputs are a small JSON object on the run (`JOB_INSTANCE.outputs`: at most 50 keys, 4 KB, scalar values), shown by `GET /api/v1/runs/{id}`. They are for results such as counts and dates, not record data. Chains can pass them on as `{{upstream.rowCount}}`.<br>The docs show an Airflow DAG that starts a job with the HTTP operator and waits for it with the HTTP sensor. | M |
+| 9.4 | **Fixed-delay schedules.** `"schedule": {"fixedDelay": "PT10M"}`, instead of `cron`: the next run starts that long after the previous run of the job ended, whatever started it, so runs never overlap. The first run starts that long after startup. Across nodes it goes through the usual job claim. `catchUp` doesn't apply and is refused with `fixedDelay`. | S |
+| 9.5 | **Alert thresholds and quiet time.** `notification.alertAfter` (default 1): send a failure alert only after that many runs in a row ended `FAILED` or `PARTIAL`. `notification.quietFor` (ISO duration, default none): after an alert, send no other alert for the job for that long. A `SUCCEEDED` run after an alert sends one `RECOVERED` event. Applies to email and webhooks. The defaults keep today's behaviour. The time of the last alert is kept per job in `JOB_ALERT(job_name, last_sent_at)`, so every node agrees. | S |
+
+**Done when:**
+- A job defined only by `"call"` with a POST to the mock API runs and records the status code; a 500 fails it without quoting the response.
+- A `"sql"` job calls a procedure with `:asOf` bound from a run parameter, and the run shows the rows affected.
+- Two starts with the same `Idempotency-Key` return the same run id; `GET /api/v1/runs/{id}?waitFor=PT30S` returns as soon as the run ends.
+- A job with `"fixedDelay": "PT1M"` whose runs take two minutes starts each run one minute after the last one ended.
+- With `alertAfter: 3` and `quietFor: PT6H`, the first two failures send nothing, the third sends an alert, the fourth sends nothing, and the next success sends `RECOVERED`.
+
+---
+
 ## 4. Testing strategy
 
 | Level | Tools | What it covers |
@@ -434,6 +504,13 @@ JOB_AUDIT            new                                                        
 JOB_PAUSE            new                                                            (Phase 7)
 ```
 
+Planned for Phase 9 (Phase 8 changes no tables):
+
+```
+JOB_INSTANCE         + request_key (unique per job_name), outputs (JSON)           (Phase 9)
+JOB_ALERT            new: the time of each job's last alert                         (Phase 9)
+```
+
 ---
 
 ## 6. Risks and open questions
@@ -450,6 +527,10 @@ JOB_PAUSE            new                                                        
 | A queued run is lost when a node crashes (6.2) | The queue is in the database, not in memory. The sweeper hands the claim to the oldest queued run when it closes an abandoned run. |
 | Run parameters or run logs hold personal data (7.1, 7.2) | Parameters are for selecting work (a region, a date), not for carrying data, and must not carry secrets. Logs keep the rule that messages name types and lengths, never values. Both are deleted with their runs by retention. |
 | The run log grows too fast (7.2) | Only INFO and above, capped per run, and written in batches. Turned off with `job-system.run-log.enabled=false`. |
+| Publishing leaks a secret or personal data from the history (8.8) | Scan the full history before the repository goes public, and prefer a fresh single-commit history if anything is found. Secrets in definitions are always references (`{"secret": ...}`), never values. |
+| Moving the API to `/api/v1` breaks existing callers (8.5) | Done before the first public release, when the only callers are ours. |
+| A SQL statement job is used to run arbitrary SQL (9.2) | The statement is fixed in the definition, which is reviewed like code; parameters are only bind values. Starting a run needs an `OPERATE` key, reloading definitions an `ADMIN` key. |
+| Outputs are used to pass record data between jobs (9.3) | Size and type limits (50 scalar keys, 4 KB), and the docs say outputs are for results such as counts and dates. |
 
 ---
 
@@ -464,5 +545,7 @@ JOB_PAUSE            new                                                        
 | 4 Operations | 1 (4.1–4.3, 4.6 can start right after Phase 1); 2 (4.4, 4.5) | ~2 weeks |
 | 6 Scheduling and run control | 5 and JSON definitions (done) | ~2 weeks |
 | 7 Parameters, visibility and access | 6 (7.1 needs chains from 6.4 for passing values; 7.3 needs `onOverlap` from 6.2) | ~3 weeks |
+| 8 Ready for open source | 7 | ~2 weeks |
+| 9 Small features | 8 (its API lands under `/api/v1`, and its docs in the new layout) | ~2.5 weeks |
 
 Phases 3 and 4 can run in parallel once Phase 2 is finished.
