@@ -5,6 +5,7 @@ import com.nns.job.system.connector.DestinationBinding;
 import com.nns.job.system.connector.DestinationConnector;
 import com.nns.job.system.connector.SourceBinding;
 import com.nns.job.system.connector.SourceConnector;
+import com.nns.job.system.core.RunPolicy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.env.PropertyResolver;
 import org.springframework.core.io.Resource;
@@ -123,6 +124,8 @@ public class DefinitionLoader {
             }
         }
 
+        checkChains(jobs, javaJobs, fileOfName.keySet(), problems);
+
         problems.throwIfAny();
         log.info("Loaded {} pipeline and {} Java job definition(s) from {} for environment '{}'", jobs.size(),
                 javaJobs.size(), location, environment);
@@ -160,6 +163,75 @@ public class DefinitionLoader {
                     + "' (available: " + taskFactories + ")");
         }
         return definition;
+    }
+
+    // ------------------------------------------------------------------ chains between jobs
+
+    /**
+     * Every job named in onSuccess, onPartial or onFailure must exist, and the chains, all three
+     * lists taken together, must not loop: a job may not start itself, directly or through others.
+     */
+    private static void checkChains(List<ResolvedJob> jobs, List<JavaJob> javaJobs, Set<String> names,
+                                    Problems problems) {
+        Map<String, RunPolicy> policies = new TreeMap<>();
+        Map<String, String> files = new HashMap<>();
+        for (ResolvedJob job : jobs) {
+            policies.put(job.jobName(), job.definition().runPolicy());
+            files.put(job.jobName(), job.file());
+        }
+        for (JavaJob job : javaJobs) {
+            policies.put(job.definition().jobName(), job.definition().runPolicy());
+            files.put(job.definition().jobName(), job.file());
+        }
+        policies.forEach((name, policy) -> {
+            String where = files.get(name) + " (job '" + name + "')";
+            checkTargets(where, "onSuccess", policy.onSuccess(), names, problems);
+            checkTargets(where, "onPartial", policy.onPartial(), names, problems);
+            checkTargets(where, "onFailure", policy.onFailure(), names, problems);
+        });
+
+        Set<List<String>> cycles = new LinkedHashSet<>();
+        Set<String> visited = new HashSet<>();
+        for (String name : policies.keySet()) {
+            findCycles(name, policies, new ArrayList<>(), visited, cycles);
+        }
+        for (List<String> cycle : cycles) {
+            String first = cycle.getFirst();
+            problems.add(files.get(first) + " (job '" + first + "')", "chains form a loop: "
+                    + String.join(" -> ", cycle) + " -> " + first
+                    + " (a job may not start itself, directly or through other jobs)");
+        }
+    }
+
+    private static void checkTargets(String where, String field, List<String> targets, Set<String> names,
+                                     Problems problems) {
+        for (String target : targets) {
+            if (!names.contains(target)) {
+                problems.add(where, field + ": unknown job '" + target + "'");
+            }
+        }
+    }
+
+    private static void findCycles(String name, Map<String, RunPolicy> policies, List<String> path,
+                                   Set<String> visited, Set<List<String>> cycles) {
+        int at = path.indexOf(name);
+        if (at >= 0) {
+            List<String> cycle = new ArrayList<>(path.subList(at, path.size()));
+            // The same loop is found from each of its jobs: start it at its smallest name to report it once.
+            int smallest = cycle.indexOf(cycle.stream().min(String::compareTo).orElseThrow());
+            java.util.Collections.rotate(cycle, -smallest);
+            cycles.add(List.copyOf(cycle));
+            return;
+        }
+        RunPolicy policy = policies.get(name);
+        if (policy == null || !visited.add(name)) {
+            return;
+        }
+        path.add(name);
+        for (String target : policy.chainTargets()) {
+            findCycles(target, policies, path, visited, cycles);
+        }
+        path.removeLast();
     }
 
     // ------------------------------------------------------------------ one job

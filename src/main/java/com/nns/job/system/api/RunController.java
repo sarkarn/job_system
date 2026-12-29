@@ -60,7 +60,7 @@ public class RunController {
         Optional<RunControl> control = activeRuns.get(runId);
         Boolean cancelRequested = control.map(RunControl::isCancelled).filter(Boolean::booleanValue).orElse(null);
         return RunSummary.of(run.getJobName(), run, cancelRequested,
-                tasks.findByJobInstanceId(runId));
+                tasks.findByJobInstanceId(runId), runs.triggeredRuns(runId));
     }
 
     /** The job definition the run used (credentials masked). 404 for jobs written in code. */
@@ -103,7 +103,10 @@ public class RunController {
         return accepted(run.getJobName(), started.runId(), runs);
     }
 
-    /** Asks the run to stop; it ends CANCELLED once its tasks have stopped. Answers 202. */
+    /**
+     * Asks the run to stop; it ends CANCELLED once its tasks have stopped. A QUEUED run is
+     * cancelled at once, without running. Answers 202.
+     */
     @PostMapping("/api/runs/{runId}/cancel")
     public ResponseEntity<RunSummary> cancel(@PathVariable Long runId) {
         jobRunner.cancel(runId, "Cancelled through the API");

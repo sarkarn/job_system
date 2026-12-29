@@ -20,23 +20,36 @@ class JobInstanceLifeCycleCallback {
     }
 
     /**
-     * Saves the run and claims its job.
+     * Saves the run and claims its job, or queues the run if the job is running and takes a queue.
      *
-     * @param onCreated called with the run's id before it is committed
+     * @param queueCapacity how many runs may wait for the job; 0 if none
+     * @param onCreated     called with the run's id before it is committed, if it starts
+     * @return true if the run started, false if it was queued
      * @throws com.nns.job.system.core.error.JobAlreadyRunningException if the job has a run in progress
+     *         and the run cannot queue
      */
-    JobInstance onStart(String jobName, java.util.function.LongConsumer onCreated) {
+    boolean onStart(int queueCapacity, java.util.function.LongConsumer onCreated) {
         Instant now = Instant.now();
         jobInstance.setStartTime(now);
         jobInstance.setLastModifiedDateTime(now);
         jobInstance.setStatus(RunStatus.RUNNING);
-        jobInstanceService.startRun(jobInstance, jobName, onCreated);
-        log.info("Started job instance {} (job '{}', trigger {}, environment {})", jobInstance.getId(),
-                jobInstance.getJobName(), jobInstance.getTriggerSource(), jobInstance.getEnvironment());
-        return jobInstance;
+        boolean started = jobInstanceService.startRun(jobInstance, queueCapacity, onCreated);
+        if (started) {
+            log.info("Started job instance {} (job '{}', trigger {}, environment {})", jobInstance.getId(),
+                    jobInstance.getJobName(), jobInstance.getTriggerSource(), jobInstance.getEnvironment());
+        } else {
+            log.info("Queued job instance {} (job '{}', trigger {}): the job is running", jobInstance.getId(),
+                    jobInstance.getJobName(), jobInstance.getTriggerSource());
+        }
+        return started;
     }
 
-    void onFinish(JobOutcome outcome) {
+    /**
+     * Saves the run's end and releases its job.
+     *
+     * @return the queued run the job was handed to, which the caller starts
+     */
+    java.util.Optional<Long> onFinish(JobOutcome outcome) {
         Instant now = Instant.now();
         jobInstance.setEndTime(now);
         jobInstance.setLastModifiedDateTime(now);
@@ -48,7 +61,7 @@ class JobInstanceLifeCycleCallback {
         jobInstance.setFailureReason(ErrorMessages.truncate(outcome.failureReason()));
         jobInstance.setErrorClass(outcome.errorClass());
         jobInstance.setNewWatermark(jobInstance.isDryRun() ? null : outcome.watermark());
-        jobInstanceService.finishRun(jobInstance);
+        java.util.Optional<Long> next = jobInstanceService.finishRun(jobInstance);
 
         if (outcome.status() == RunStatus.FAILED) {
             log.error("Job instance {} FAILED: {}", jobInstance.getId(), outcome.failureReason());
@@ -58,5 +71,6 @@ class JobInstanceLifeCycleCallback {
             log.info("Job instance {} {}: read {}, loaded {}, failed {}", jobInstance.getId(), outcome.status(),
                     outcome.recordsRead(), outcome.recordsLoaded(), outcome.recordsFailed());
         }
+        return next;
     }
 }

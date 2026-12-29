@@ -1,0 +1,8 @@
+{
+  "jobName": "QueueJob",
+  "description": "Blocks until released; queues starts while it runs and chains to AfterQueue",
+  "factory": "queueJob",
+  "onOverlap": "queue",
+  "queueLimit": 2,
+  "onSuccess": ["AfterQueue"]
+}

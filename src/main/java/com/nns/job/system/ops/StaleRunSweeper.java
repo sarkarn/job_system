@@ -3,6 +3,7 @@ package com.nns.job.system.ops;
 import com.nns.job.system.config.JobSystemProperties;
 import com.nns.job.system.core.AbandonedRuns;
 import com.nns.job.system.core.ActiveRuns;
+import com.nns.job.system.core.JobRunner;
 import com.nns.job.system.core.RunControl;
 import com.nns.job.system.core.RunStatus;
 import com.nns.job.system.db.entity.JobInstance;
@@ -10,6 +11,7 @@ import com.nns.job.system.service.JobInstanceService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.stereotype.Component;
 
@@ -21,8 +23,11 @@ import java.time.Instant;
  * <ul>
  *   <li>runs marked RUNNING that no node runs any more (see {@link AbandonedRuns}) are marked
  *       FAILED and their jobs released, so the jobs can run again and the runs can be resumed;</li>
- *   <li>this node's runs going for longer than {@code job-system.runs.max-duration} are cancelled;</li>
- *   <li>job claims left by runs that are no longer RUNNING are released.</li>
+ *   <li>this node's runs going for longer than their job's {@code timeoutMinutes}, or
+ *       {@code job-system.runs.max-duration}, are cancelled;</li>
+ *   <li>job claims left by runs that are neither RUNNING nor QUEUED are released;</li>
+ *   <li>QUEUED runs that were handed their job but not started (the node that handed it on
+ *       stopped, or the job was released by closing an abandoned run) are started here.</li>
  * </ul>
  * With several nodes, one node at a time does the first and last (a cluster lock); each node
  * watches its own runs' duration.
@@ -37,9 +42,12 @@ public class StaleRunSweeper {
     private final TaskScheduler scheduler;
     private final JobSystemProperties.RunSettings settings;
     private final ClusterLocks locks;
+    private final ObjectProvider<JobRunner> runner;
 
     public StaleRunSweeper(JobInstanceService runs, ActiveRuns activeRuns, AbandonedRuns abandonedRuns,
-                           TaskScheduler scheduler, JobSystemProperties properties, ClusterLocks locks) {
+                           TaskScheduler scheduler, JobSystemProperties properties, ClusterLocks locks,
+                           ObjectProvider<JobRunner> runner) {
+        this.runner = runner;
         this.runs = runs;
         this.activeRuns = activeRuns;
         this.abandonedRuns = abandonedRuns;
@@ -74,17 +82,32 @@ public class StaleRunSweeper {
             if (released > 0) {
                 log.warn("Released {} job claim(s) held by runs that had ended", released);
             }
+            JobRunner jobRunner = runner.getIfAvailable();
+            if (jobRunner != null) {
+                for (Long queued : runs.queuedClaimHolders()) {
+                    log.info("Starting queued run {}, which holds its job but had not started", queued);
+                    jobRunner.startQueued(queued);
+                    handled[0]++;
+                }
+            }
         });
+        // Not under the lock: each node completes the waits for the runs it queued.
+        JobRunner jobRunner = runner.getIfAvailable();
+        if (jobRunner != null) {
+            jobRunner.settleQueuedCompletions();
+        }
         return handled[0] + cancelOverdue();
     }
 
     private int cancelOverdue() {
         int handled = 0;
         Instant now = Instant.now();
-        Duration max = settings.maxDuration();
         for (RunControl run : activeRuns.all()) {
+            Duration max = run.timeout() != null ? run.timeout() : settings.maxDuration();
+            String limit = run.timeout() != null ? "its job's timeoutMinutes (" + run.timeout().toMinutes() + ")"
+                    : "job-system.runs.max-duration (" + max + ")";
             if (Duration.between(run.startedAt(), now).compareTo(max) > 0
-                    && run.cancel("It ran longer than job-system.runs.max-duration (" + max + ")")) {
+                    && run.cancel("It ran longer than " + limit)) {
                 log.warn("Run {} of job '{}' ran longer than {}; cancelled", run.runId(), run.jobName(), max);
                 handled++;
             }

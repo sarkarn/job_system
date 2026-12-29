@@ -17,14 +17,22 @@ import java.util.List;
  * @param resumedFromRunId the run this run carried on from
  * @param replayOfRunId    the run whose failed records this run processed again
  * @param definitionHash   the definition the run used: GET /api/runs/{id}/definition
+ * @param triggeredByRunId the run whose end started this one (trigger CHAIN)
+ * @param scheduledFor     the schedule slot a SCHEDULE or CATCH_UP run is for
+ * @param startTime        when the run started; for a QUEUED run, when it was queued
  * @param cancelRequested  the run is still going, but has been asked to stop
+ * @param triggeredRuns    the runs this run's end started; only in GET /api/runs/{id}, and only if any
  * @param tasks            the run's tasks; only in GET /api/runs/{id}
  */
 public record RunSummary(Long runId, String jobName, RunStatus status, RunTrigger trigger, String environment,
                          boolean dryRun, long recordsRead, long recordsLoaded, long recordsFailed, int pages,
-                         String newWatermark, Long resumedFromRunId, Long replayOfRunId, String definitionHash, Instant startTime, Instant endTime,
+                         String newWatermark, Long resumedFromRunId, Long replayOfRunId, String definitionHash,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) Long triggeredByRunId,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) Instant scheduledFor,
+                         Instant startTime, Instant endTime,
                          String failureReason, String errorClass,
                          @JsonInclude(JsonInclude.Include.NON_NULL) Boolean cancelRequested,
+                         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Long> triggeredRuns,
                          @JsonInclude(JsonInclude.Include.NON_NULL) List<TaskSummary> tasks) {
 
     /** One task of a run. */
@@ -40,10 +48,11 @@ public record RunSummary(Long runId, String jobName, RunStatus status, RunTrigge
     }
 
     static RunSummary of(String jobName, JobInstance instance) {
-        return of(jobName, instance, null, null);
+        return of(jobName, instance, null, null, null);
     }
 
-    static RunSummary of(String jobName, JobInstance instance, Boolean cancelRequested, List<JobTaskInstance> tasks) {
+    static RunSummary of(String jobName, JobInstance instance, Boolean cancelRequested, List<JobTaskInstance> tasks,
+                         List<Long> triggeredRuns) {
         long read = instance.getRecordsRead();
         long loaded = instance.getRecordsLoaded();
         long failed = instance.getRecordsFailed();
@@ -57,8 +66,9 @@ public record RunSummary(Long runId, String jobName, RunStatus status, RunTrigge
         return new RunSummary(instance.getId(), jobName, instance.getStatus(), instance.getTriggerSource(),
                 instance.getEnvironment(), instance.isDryRun(), read, loaded, failed, pages,
                 instance.getNewWatermark(), instance.getResumedFromId(), instance.getReplayOfId(), instance.getDefinitionHash(),
+                instance.getTriggeredByRunId(), instance.getScheduledFor(),
                 instance.getStartTime(), instance.getEndTime(),
-                instance.getFailureReason(), instance.getErrorClass(), cancelRequested,
+                instance.getFailureReason(), instance.getErrorClass(), cancelRequested, triggeredRuns,
                 tasks == null ? null : tasks.stream().map(TaskSummary::of).toList());
     }
 }

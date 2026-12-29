@@ -15,15 +15,28 @@ public final class RunControl {
     private final String jobName;
     private final Set<Thread> threads = ConcurrentHashMap.newKeySet();
     private final Instant startedAt = Instant.now();
+    private final java.time.Duration timeout;
     private volatile String cancelReason;
 
     public RunControl(Long runId, String jobName) {
-        this.runId = runId;
-        this.jobName = jobName;
+        this(runId, jobName, null);
     }
 
+    /** @param timeout the job's own timeout ({@code timeoutMinutes}); {@code null} for job-system.runs.max-duration */
+    public RunControl(Long runId, String jobName, java.time.Duration timeout) {
+        this.runId = runId;
+        this.jobName = jobName;
+        this.timeout = timeout;
+    }
+
+    /** When this node started the run (for a queued run: when it left the queue). */
     public Instant startedAt() {
         return startedAt;
+    }
+
+    /** The job's own timeout, or {@code null} to use job-system.runs.max-duration. */
+    public java.time.Duration timeout() {
+        return timeout;
     }
 
     public Long runId() {

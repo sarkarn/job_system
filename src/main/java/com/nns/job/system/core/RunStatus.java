@@ -2,6 +2,8 @@ package com.nns.job.system.core;
 
 /** Status of a job instance or a task instance. */
 public enum RunStatus {
+    /** Waiting for its job: the job was running and queues starts ("onOverlap": "queue"). Runs only, not tasks. */
+    QUEUED,
     RUNNING,
     /** Finished, and every record was processed. */
     SUCCEEDED,
@@ -14,6 +16,6 @@ public enum RunStatus {
 
     /** Whether the run has ended. */
     public boolean finished() {
-        return this != RUNNING;
+        return this != RUNNING && this != QUEUED;
     }
 }

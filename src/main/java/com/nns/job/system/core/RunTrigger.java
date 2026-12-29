@@ -11,5 +11,9 @@ public enum RunTrigger {
     /** POST /api/runs/{id}/resume: carries on from a failed or cancelled run. */
     RESUME,
     /** POST /api/runs/{id}/replay: processes again the failed records of a run. */
-    REPLAY
+    REPLAY,
+    /** Another job's run ended, and that job's onSuccess, onPartial or onFailure names this one. */
+    CHAIN,
+    /** A schedule slot missed while no node was running, run at startup ("catchUp": true). */
+    CATCH_UP
 }

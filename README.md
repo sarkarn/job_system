@@ -207,36 +207,56 @@ A job that copies records from a REST API, a Postgres table or files into Postgr
 | `GET /api/jobs/{jobName}` | One job, with its definition after templates and environment overrides. Credentials are masked; secret references (`{secret: name}`) are shown as written |
 | `GET /api/jobs/{jobName}/validate` | Reads the definitions from disk again and lists what would stop this job loading at the next restart |
 | `GET /api/jobs/{jobName}/runs?limit=20` | The job's latest runs, newest first |
+| `GET /api/jobs/{jobName}/stats?last=50` | Figures over the job's last finished runs: runs by status, success rate, average and 95th percentile duration, average records, when it last succeeded. Replays are left out, and dry runs too unless `includeDryRuns=true` |
 | `POST /api/jobs/{jobName}/runs` | Starts a run (202) |
-| `GET /api/runs/{id}` | A run and its tasks |
+| `GET /api/runs/{id}` | A run and its tasks, the run that started it (`triggeredByRunId`), the runs it started (`triggeredRuns`) and its schedule slot (`scheduledFor`) |
 | `GET /api/runs/{id}/failures?limit=100` | The run's failed records from `JOB_WRITE_LOG` |
 | `POST /api/runs/{id}/resume` | Starts a run that carries on from a `FAILED` or `CANCELLED` run (202) |
 | `POST /api/runs/{id}/replay` | Starts a run that processes the run's failed records again (202) |
-| `POST /api/runs/{id}/cancel` | Asks a run to stop (202); it ends `CANCELLED` |
+| `POST /api/runs/{id}/cancel` | Asks a run to stop (202); it ends `CANCELLED`. A `QUEUED` run is cancelled at once |
 | `GET /api/runs/{id}/definition` | The definition the run used |
 | `POST /api/definitions/reload` | Reads the definitions again and starts using them |
 
-A job runs once at a time. Cancelling interrupts the run's tasks: they stop at their next wait (an HTTP call, a retry delay, a rate limit) or between pages, so a pipeline run can be resumed from its last page. A database statement in progress is not interrupted.
+A job runs once at a time: a second start answers 409, unless the job queues its runs (see [Run control](#run-control)). Cancelling interrupts the run's tasks: they stop at their next wait (an HTTP call, a retry delay, a rate limit) or between pages, so a pipeline run can be resumed from its last page. A database statement in progress is not interrupted.
 
 ## Schedules and notifications
 
 ```json
 {
-  "schedule": {"cron": "0 0 2 * * *", "enabled": true, "enabledEnvironments": ["dev", "prod"]},
-  "notification": {"on": ["PARTIAL", "FAILED"], "to": ["data-owners@example.com"], "subject": "Customer load"}
+  "schedule": {"cron": "0 0 2 * * *", "timeZone": "Europe/London", "enabled": true,
+               "enabledEnvironments": ["dev", "prod"], "catchUp": true, "catchUpWindow": "P1D"},
+  "notification": {"on": ["PARTIAL", "FAILED"], "to": ["data-owners@example.com"], "subject": "Customer load",
+                   "webhooks": [{"url": "https://hooks.example.com/jobs",
+                                 "on": ["FAILED", "LAUNCH_FAILED"],
+                                 "headers": {"Authorization": {"secret": "hook-token"}}}]}
 }
 ```
 
-- `cron` is Spring cron (second minute hour day month weekday), in UTC. The job runs on its schedule only in `enabledEnvironments`, and not at all with `"enabled": false` (it can still be started through the API).
-- `notification.on` defaults to `PARTIAL` and `FAILED`; `subject` defaults to the job name.
+- `cron` is Spring cron (second minute hour day month weekday), read in `timeZone` (an IANA name; default `UTC`), so `0 0 2 * * *` in `Europe/London` follows summer time. The job runs on its schedule only in `enabledEnvironments`, and not at all with `"enabled": false` (it can still be started through the API).
+- With `"catchUp": true`, a slot missed while the application was down is run once when it starts (or when the definitions are reloaded), as a `CATCH_UP` run, if the latest slot within `catchUpWindow` (an ISO-8601 duration; default `P1D`) has no run that was going at that time or started since (dry runs and replays don't count). Several missed slots give one run. A job that has never run is not caught up, so a new job starts at its next slot.
+- Scheduled and catch-up runs record their slot in `scheduledFor`.
+- `notification.on` defaults to `PARTIAL` and `FAILED`; `subject` defaults to the job name. `to` may be left out when there are webhooks.
+- A webhook gets a JSON `POST` for each event in its `on`: `STARTED`, `SUCCEEDED`, `PARTIAL`, `FAILED`, `CANCELLED`, or `LAUNCH_FAILED` (a scheduled, catch-up or chained start that could not happen). The default is `PARTIAL`, `FAILED` and `LAUNCH_FAILED`. The body holds `event` (as named in `on`), `jobName`, `runId`, `status`, `trigger`, `environment`, start and end time, `durationMs`, record counts, `failureReason`, `triggeredByRunId`, `scheduledFor` and `runUrl`. A header value is text or a secret reference.
 
-A schedule that fires while the job is still running is skipped with a warning. `JOB_SCHEDULING_ENABLED=false` turns all schedules off.
+A schedule that fires while the job is still running is skipped with a warning (or queued, if the job queues). `JOB_SCHEDULING_ENABLED=false` turns all schedules off.
 Notifications are sent by email when `SPRING_MAIL_HOST` is set (with `SPRING_MAIL_PORT`, `SPRING_MAIL_USERNAME`, `SPRING_MAIL_PASSWORD`, and `JOB_MAIL_FROM` for the sender), and only logged otherwise. Failed records are attached as CSV: page, stage, record key and error, never source data. Dry runs don't notify. A notification that cannot be sent is logged and does not change the run.
+Webhooks are sent in the background. A request that fails with a network error, 408, 429 or 5xx is tried again after 1s and 2s, up to `job-system.notification.webhook-attempts` (3) in all, each taking at most `webhook-timeout` (10s). `runUrl` starts with `JOB_PUBLIC_URL` (`job-system.notification.public-url`); without it, it is a path such as `/api/runs/7`. Webhook URLs are logged with their query values masked.
+
+## Run control
+
+```json
+{"jobName": "CustomerLoad", "timeoutMinutes": 90, "onOverlap": "queue", "queueLimit": 2,
+ "onSuccess": ["CustomerReport"], "onPartial": ["CustomerReport"], "onFailure": ["CustomerCleanup"]}
+```
+
+- `timeoutMinutes` cancels a run that goes on longer, in place of `job-system.runs.max-duration`.
+- `onOverlap` is `skip` (the default: a start while the job runs answers 409, a schedule slot is skipped) or `queue`: the start is saved as a `QUEUED` run, up to `queueLimit` (default 1) waiting runs, and they start one by one, oldest first, as each run ends. Only plain starts queue; dry runs, watermark overrides, resumes and replays answer 409. A full queue answers 409. `GET /api/jobs` and `/api/jobs/{jobName}` show `queuedRuns`.
+- `onSuccess`, `onPartial` and `onFailure` start other jobs when a run ends `SUCCEEDED`, `PARTIAL` or `FAILED` (not `CANCELLED`, and not after dry runs or replays). The started runs have trigger `CHAIN` and `triggeredByRunId`. Chains to unknown jobs, and chains that loop back to a job, are refused when the definitions load. A chained job that is disabled or already running is a launch failure: logged, and sent to webhooks as `LAUNCH_FAILED`.
 
 ## Housekeeping
 
 - Runs share a bounded pool: `job-system.runs.max-concurrent` (4) run at once and `job-system.runs.queue-capacity` (100) can wait. A waiting run already shows as `RUNNING` (its job is claimed in `JOB_LOCK`) and can be cancelled.
-- Every `job-system.runs.sweep-interval` (1m), and at startup, runs left `RUNNING` by a stopped or crashed application are marked `FAILED` (they can then be resumed), and runs going longer than `job-system.runs.max-duration` (6h, counted from the start request, so time spent waiting counts) are cancelled. Stopping the application cancels the runs in progress; they record `CANCELLED` and can be resumed.
+- Every `job-system.runs.sweep-interval` (1m), and at startup, runs left `RUNNING` by a stopped or crashed application are marked `FAILED` (they can then be resumed), and runs going longer than their job's `timeoutMinutes`, or `job-system.runs.max-duration` (6h), are cancelled; the time counts from the start request, so time spent waiting in the pool counts. Queued runs whose turn has come but that no node started are started. Stopping the application cancels the runs in progress; they record `CANCELLED` and can be resumed.
 - At 03:30 UTC (`job-system.retention.cron`; `-` turns it off), finished runs older than `job-system.retention.keep` (90d) are deleted with their tasks and write log. Each job's latest run, latest non-dry run and latest run that set a watermark are always kept.
 
 ## Several nodes

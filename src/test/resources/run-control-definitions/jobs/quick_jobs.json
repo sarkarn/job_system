@@ -1,0 +1,17 @@
+{
+  "jobs": [
+    {"jobName": "AfterQueue", "factory": "quickJob"},
+    {"jobName": "ChainToDisabled", "factory": "quickJob", "onSuccess": ["Disabled"]},
+    {"jobName": "Disabled", "factory": "quickJob", "enabled": false},
+    {
+      "jobName": "StatsJob",
+      "factory": "quickJob",
+      "notification": {
+        "webhooks": [{
+          "url": "https://hooks.example.com/runs?token=abc123",
+          "headers": {"Authorization": "Bearer abc123", "X-Hook-Key": {"secret": "hook-key"}}
+        }]
+      }
+    }
+  ]
+}

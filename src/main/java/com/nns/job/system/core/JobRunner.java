@@ -18,9 +18,13 @@ import com.nns.job.system.db.entity.JobInstance;
 import com.nns.job.system.db.entity.JobTaskInstance;
 import com.nns.job.system.service.JobInstanceService;
 import com.nns.job.system.service.JobTaskInstanceService;
+import com.nns.job.system.util.ErrorMessages;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.core.task.AsyncTaskExecutor;
 import org.springframework.core.task.TaskRejectedException;
 import org.springframework.stereotype.Service;
@@ -29,6 +33,8 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.function.Function;
@@ -39,12 +45,24 @@ import java.util.stream.Stream;
  * Entry point for starting, resuming and cancelling runs. A run is recorded and its job claimed
  * on the caller's thread, then it runs on the bounded run pool; a job runs once at a time.
  */
+@Slf4j
 @Service
 public class JobRunner {
 
-    /** A run that has been recorded and handed to the run pool. */
-    public record StartedRun(Long runId, Future<JobInstance> completion) {
+    /**
+     * A run that has been recorded and handed to the run pool, or queued behind its job's run in
+     * progress ({@code queued}). A queued run's completion is known only if this node starts it.
+     */
+    public record StartedRun(Long runId, Future<JobInstance> completion, boolean queued) {
+
+        public StartedRun(Long runId, Future<JobInstance> completion) {
+            this(runId, completion, false);
+        }
     }
+
+    /** Completions of runs queued here, for {@link #await}; completed when this node runs them. */
+    private final Map<Long, CompletableFuture<JobInstance>> queuedCompletions = new ConcurrentHashMap<>();
+    private volatile boolean stopping;
 
     private final List<JobCatalog> catalogs;
     private volatile Map<String, JobFactory> factories;
@@ -78,7 +96,13 @@ public class JobRunner {
         this.abandonedRuns = abandonedRuns;
         this.executorDependencies = new JobExecutor.Dependencies(taskExecutor, defaultRetryPolicy, sleeper,
                 properties.environment(), jobInstanceService, jobTaskInstanceService, activeRuns,
-                listeners.orderedStream().toList());
+                listeners.orderedStream().toList(), this::startQueued);
+    }
+
+    /** No queued run is started while the application stops; they start after the next startup. */
+    @EventListener(ContextClosedEvent.class)
+    void stopping() {
+        stopping = true;
     }
 
     private static Map<String, JobFactory> index(List<? extends Collection<JobFactory>> catalogJobs) {
@@ -127,15 +151,22 @@ public class JobRunner {
     }
 
     /**
-     * Records a run of the job and starts it on the run pool.
+     * Records a run of the job and starts it on the run pool. If the job is running and queues
+     * starts ({@code "onOverlap": "queue"}), the run is recorded QUEUED instead; it starts when the
+     * job is free. Only runs without options (dry run, watermark, resume, replay) are queued.
      *
      * @throws JobNotFoundException       if no job has this code
      * @throws JobInactiveException       if the job is switched off
      * @throws InvalidRunRequestException if the job does not support the options
-     * @throws JobAlreadyRunningException if the job has a run in progress
+     * @throws JobAlreadyRunningException if the job has a run in progress and the run cannot queue
      * @throws RunRejectedException       if too many runs are waiting to start; the run is recorded FAILED
      */
     public StartedRun start(String jobName, RunTrigger trigger, RunOptions options) {
+        return start(jobName, trigger, options, RunOrigin.NONE);
+    }
+
+    /** As {@link #start(String, RunTrigger, RunOptions)}, recording what the run is for. */
+    public StartedRun start(String jobName, RunTrigger trigger, RunOptions options, RunOrigin origin) {
         JobFactory factory = factories.get(jobName);
         if (factory == null) {
             throw new JobNotFoundException(jobName);
@@ -145,15 +176,135 @@ public class JobRunner {
         }
         factory.checkOptions(options);
 
-        JobExecutor executor = new JobExecutor(jobName, factory, trigger, options, executorDependencies);
+        JobExecutor executor = new JobExecutor(jobName, factory, trigger, options, origin, executorDependencies);
         executor.definitionHash(snapshots.record(factory));
-        RunControl control = executor.begin();
+        int queueCapacity = options.isDefault() ? factory.runPolicy().queueCapacity() : 0;
+        RunControl control = executor.begin(queueCapacity);
+        if (control == null) {
+            Long runId = executor.runId();
+            return new StartedRun(runId, queuedCompletions.computeIfAbsent(runId, id -> new CompletableFuture<>()), true);
+        }
         try {
             return new StartedRun(control.runId(), runExecutor.submit(executor::proceed));
         } catch (TaskRejectedException ex) {
             String reason = "Too many runs are waiting to start; try again later";
             executor.abandon(reason);
             throw new RunRejectedException(reason);
+        }
+    }
+
+    /**
+     * Starts a run that nobody asked for directly: a schedule slot, a catch-up or a chain. Never
+     * throws. A start that cannot happen is logged and reported to the run listeners
+     * ({@link RunListener#launchFailed}), except a refusal because the job is running, when
+     * {@code refusalIsFailure} is false: a schedule that finds its job still running skips the slot.
+     */
+    public Optional<StartedRun> startAutomatically(String jobName, RunTrigger trigger, RunOrigin origin,
+                                                   boolean refusalIsFailure) {
+        try {
+            StartedRun run = start(jobName, trigger, RunOptions.NONE, origin);
+            log.info("{} {} run {} of job '{}'", trigger, run.queued() ? "queued" : "started", run.runId(), jobName);
+            return Optional.of(run);
+        } catch (JobAlreadyRunningException ex) {
+            if (refusalIsFailure) {
+                launchFailed(jobName, trigger, ex.getMessage());
+            } else {
+                log.warn("Skipped the {} run of job '{}': {}", trigger, jobName, ex.getMessage());
+            }
+        } catch (JobNotFoundException | JobInactiveException | RunRejectedException ex) {
+            launchFailed(jobName, trigger, ex.getMessage());
+        } catch (RuntimeException ex) {
+            log.error("The {} run of job '{}' could not start", trigger, jobName, ex);
+            launchFailed(jobName, trigger, ErrorMessages.describe(ex));
+        }
+        return Optional.empty();
+    }
+
+    private void launchFailed(String jobName, RunTrigger trigger, String reason) {
+        log.warn("The {} run of job '{}' could not start: {}", trigger, jobName, reason);
+        JobFactory job = factories.get(jobName);
+        for (RunListener listener : executorDependencies.listeners()) {
+            try {
+                listener.launchFailed(jobName, job, trigger, reason);
+            } catch (RuntimeException ex) {
+                log.warn("Run listener {} failed", listener.getClass().getName(), ex);
+            }
+        }
+    }
+
+    /**
+     * Starts a QUEUED run that holds its job's claim, on this node. Does nothing if the run is no
+     * longer queued or another node started it. A run whose job has gone or been switched off
+     * ends FAILED, and the job passes to the next queued run. Called when a run ends and hands its
+     * job on, and by the stale-run sweeper for queued runs nobody started (their node stopped).
+     */
+    public void startQueued(long runId) {
+        if (stopping) {
+            log.info("Queued run {} is left to start after the next startup: the application is stopping", runId);
+            return;
+        }
+        JobInstanceService runs = executorDependencies.jobInstanceService();
+        JobInstance run = runs.findById(runId).orElse(null);
+        if (run == null || run.getStatus() != RunStatus.QUEUED) {
+            return;
+        }
+        String jobName = run.getJobName();
+        JobFactory factory = factories.get(jobName);
+        if (factory == null || !factory.enabled()) {
+            String reason = factory == null ? "Job '" + jobName + "' is no longer defined"
+                    : "Job '" + jobName + "' is switched off";
+            JobInstanceService.QueuedEnd end = runs.endQueued(runId, RunStatus.FAILED, reason);
+            if (end.ended()) {
+                completeQueued(runId);
+                launchFailed(jobName, run.getTriggerSource(), "Queued run " + runId + " could not start: " + reason);
+                if (end.nextRunId() != null) {
+                    startQueued(end.nextRunId());
+                }
+            }
+            return;
+        }
+        JobExecutor executor = new JobExecutor(jobName, factory, run.getTriggerSource(), RunOptions.NONE,
+                new RunOrigin(run.getTriggeredByRunId(), run.getScheduledFor()), executorDependencies);
+        executor.definitionHash(snapshots.record(factory));
+        if (executor.adopt(runId) == null) {
+            return;
+        }
+        try {
+            runExecutor.submitCompletable(executor::proceed).whenComplete((finished, error) -> {
+                CompletableFuture<JobInstance> waiting = queuedCompletions.remove(runId);
+                if (waiting != null) {
+                    if (error != null) {
+                        waiting.completeExceptionally(error);
+                    } else {
+                        waiting.complete(finished);
+                    }
+                }
+            });
+        } catch (TaskRejectedException ex) {
+            executor.abandon("Too many runs are waiting to start");
+            completeQueued(runId);
+        }
+    }
+
+    /**
+     * Completes the waits for runs queued here that have ended elsewhere: another node started
+     * them, or they were cancelled there. Called by the stale-run sweeper on every node.
+     */
+    public void settleQueuedCompletions() {
+        for (Long runId : List.copyOf(queuedCompletions.keySet())) {
+            JobInstance run = executorDependencies.jobInstanceService().findById(runId).orElse(null);
+            boolean runningHere = executorDependencies.activeRuns().get(runId).isPresent();
+            if (run == null || (run.getStatus().finished() && !runningHere)) {
+                completeQueued(runId);
+            }
+        }
+    }
+
+    /** A queued run ended without running here: whoever waits for it gets its final state. */
+    private void completeQueued(Long runId) {
+        CompletableFuture<JobInstance> waiting = queuedCompletions.remove(runId);
+        if (waiting != null) {
+            waiting.complete(executorDependencies.jobInstanceService().findById(runId).orElse(null));
         }
     }
 
@@ -203,6 +354,9 @@ public class JobRunner {
         if (stopped.getReplayOfId() != null) {
             throw new RunNotResumableException(runId, "it was a replay; replay run " + stopped.getReplayOfId()
                     + " again instead");
+        }
+        if (stopped.getNodeId() == null && stopped.getStatus().finished()) {
+            throw new RunNotResumableException(runId, "it never started; start the job instead");
         }
         boolean mayBeAbandoned = abandonedRuns.mayBeAbandoned(stopped);
         if (stopped.getStatus() != RunStatus.FAILED && stopped.getStatus() != RunStatus.CANCELLED && !mayBeAbandoned) {
@@ -267,6 +421,24 @@ public class JobRunner {
         }
         JobInstanceService runs = executorDependencies.jobInstanceService();
         JobInstance run = runs.findById(runId).orElseThrow(() -> new RunNotFoundException(runId));
+        if (run.getStatus() == RunStatus.QUEUED) {
+            JobInstanceService.QueuedEnd end = runs.endQueued(runId, RunStatus.CANCELLED, reason);
+            if (end.ended()) {
+                log.info("Queued run {} of job '{}' cancelled before it started", runId, run.getJobName());
+                completeQueued(runId);
+                if (end.nextRunId() != null) {
+                    startQueued(end.nextRunId());
+                }
+                return;
+            }
+            // It left the queue meanwhile: cancel it as a running run.
+            control = executorDependencies.activeRuns().get(runId);
+            if (control.isPresent()) {
+                control.get().cancel(reason);
+                return;
+            }
+            run = runs.findById(runId).orElseThrow(() -> new RunNotFoundException(runId));
+        }
         if (abandonedRuns.mayBeAbandoned(run) && abandonedRuns.close(run)) {
             // Its node stopped: nothing would pick the request up.
             throw new RunNotCancellableException(runId, "it had stopped without finishing; it is now marked FAILED");

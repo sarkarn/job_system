@@ -1,0 +1,12 @@
+{
+  "jobs": [
+    {"jobName": "A", "factory": "f", "onSuccess": ["B"]},
+    {"jobName": "B", "factory": "f", "onFailure": ["C"]},
+    {"jobName": "C", "factory": "f", "onPartial": ["A", "Missing"]},
+    {"jobName": "Self", "factory": "f", "onFailure": ["Self"]},
+    {"jobName": "Fine", "factory": "f", "onSuccess": ["A"]},
+    {"jobName": "BadOverlap", "factory": "f", "onOverlap": "sometimes"},
+    {"jobName": "LimitWithoutQueue", "factory": "f", "queueLimit": 3},
+    {"jobName": "ZeroTimeout", "factory": "f", "timeoutMinutes": 0}
+  ]
+}

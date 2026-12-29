@@ -21,7 +21,7 @@ import java.util.Map;
  * Deletes finished runs older than {@code job-system.retention.keep}, with their task instances
  * and write log, on the {@code job-system.retention.cron} schedule (UTC). Always kept, however old:
  * <ul>
- *   <li>runs still RUNNING;</li>
+ *   <li>runs still RUNNING or QUEUED;</li>
  *   <li>each job's latest run, and its latest run that is not a dry run (what resume and the API look at);</li>
  *   <li>each job's latest run that set a watermark (where its next incremental run starts).</li>
  * </ul>
@@ -36,7 +36,7 @@ public class RetentionCleaner {
 
     private static final String CANDIDATES = """
             SELECT ji.id FROM job_instance ji
-             WHERE ji.status <> 'RUNNING'
+             WHERE ji.status NOT IN ('RUNNING', 'QUEUED')
                AND COALESCE(ji.end_time, ji.start_time) < :cutoff
                AND ji.id NOT IN (SELECT MAX(id) FROM job_instance GROUP BY job_name)
                AND ji.id NOT IN (SELECT MAX(id) FROM job_instance WHERE dry_run = FALSE GROUP BY job_name)

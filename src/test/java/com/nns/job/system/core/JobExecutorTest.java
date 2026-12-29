@@ -610,24 +610,65 @@ class JobExecutorTest {
         final java.util.Map<String, Long> claims = new java.util.concurrent.ConcurrentHashMap<>();
 
         @Override
-        public synchronized JobInstance startRun(JobInstance run, String jobName, java.util.function.LongConsumer onCreated) {
+        public synchronized boolean startRun(JobInstance run, int queueCapacity, java.util.function.LongConsumer onCreated) {
             Long holder = claims.get(run.getJobName());
             if (holder != null) {
-                throw new com.nns.job.system.core.error.JobAlreadyRunningException(jobName, holder);
+                throw new com.nns.job.system.core.error.JobAlreadyRunningException(run.getJobName(), holder);
             }
             run.setId(ids.incrementAndGet());
             claims.put(run.getJobName(), run.getId());
             last = run;
             onCreated.accept(run.getId());
-            return run;
+            return true;
         }
 
         @Override
-        public JobInstance finishRun(JobInstance run) {
+        public java.util.Optional<Long> finishRun(JobInstance run) {
             updates.incrementAndGet();
             last = run;
             claims.remove(run.getJobName(), run.getId());
-            return run;
+            return java.util.Optional.empty();
+        }
+
+        @Override
+        public java.util.Optional<JobInstance> claimQueued(Long runId, String nodeId, String definitionHash,
+                                                          java.util.function.LongConsumer onClaimed) {
+            return java.util.Optional.empty();
+        }
+
+        @Override
+        public QueuedEnd endQueued(Long runId, RunStatus status, String reason) {
+            return new QueuedEnd(false, null);
+        }
+
+        @Override
+        public List<Long> queuedClaimHolders() {
+            return List.of();
+        }
+
+        @Override
+        public int queuedCount(String jobName) {
+            return 0;
+        }
+
+        @Override
+        public List<Long> triggeredRuns(Long runId) {
+            return List.of();
+        }
+
+        @Override
+        public boolean ranSince(String jobName, java.time.Instant time) {
+            return false;
+        }
+
+        @Override
+        public List<JobInstance> finishedRuns(String jobName, int limit, boolean includeDryRuns) {
+            return List.of();
+        }
+
+        @Override
+        public java.util.Optional<JobInstance> lastRunWithStatus(String jobName, RunStatus status) {
+            return java.util.Optional.empty();
         }
 
         @Override
@@ -677,8 +718,9 @@ class JobExecutorTest {
         }
 
         @Override
-        public void releaseJob(String jobName, Long runId) {
+        public java.util.Optional<Long> releaseJob(String jobName, Long runId) {
             claims.remove(jobName, runId);
+            return java.util.Optional.empty();
         }
 
         @Override

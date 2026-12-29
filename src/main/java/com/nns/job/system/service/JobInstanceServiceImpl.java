@@ -9,6 +9,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -23,6 +24,12 @@ import java.util.function.LongConsumer;
 @Service
 public class JobInstanceServiceImpl implements JobInstanceService {
 
+    private static final List<RunStatus> FINISHED = List.of(RunStatus.SUCCEEDED, RunStatus.PARTIAL, RunStatus.FAILED,
+            RunStatus.CANCELLED);
+
+    /** Tries to claim a job whose holder ends while we look; more tries than that means something is wrong. */
+    private static final int CLAIM_TRIES = 5;
+
     private final JobInstanceRepository jobInstanceRepository;
     private final JdbcTemplate jdbc;
 
@@ -33,27 +40,107 @@ public class JobInstanceServiceImpl implements JobInstanceService {
 
     @Override
     @Transactional
-    public JobInstance startRun(JobInstance run, String jobName, LongConsumer onCreated) {
+    public boolean startRun(JobInstance run, int queueCapacity, LongConsumer onCreated) {
         JobInstance saved = jobInstanceRepository.saveAndFlush(run);
         run.setId(saved.getId());
-        // Of two runs claiming at once, the second waits for the first and inserts nothing. ON CONFLICT
-        // rather than a key violation, which would abort the transaction before we can say who holds it.
-        int claimed = jdbc.update("INSERT INTO job_lock (job_name, run_id, claimed_at) VALUES (?, ?, CURRENT_TIMESTAMP)"
-                + " ON CONFLICT DO NOTHING", run.getJobName(), saved.getId());
-        if (claimed == 0) {
-            throw new JobAlreadyRunningException(jobName, runningRunId(run.getJobName()).orElse(null));
+        String jobName = run.getJobName();
+        for (int tries = 0; tries < CLAIM_TRIES; tries++) {
+            // Of two runs claiming at once, the second waits for the first and inserts nothing. ON CONFLICT
+            // rather than a key violation, which would abort the transaction before we can say who holds it.
+            if (claim(jobName, saved.getId())) {
+                jdbc.update("UPDATE job_instance SET heartbeat_at = CURRENT_TIMESTAMP WHERE id = ?", saved.getId());
+                onCreated.accept(saved.getId());
+                return true;
+            }
+            if (queueCapacity <= 0) {
+                throw new JobAlreadyRunningException(jobName, runningRunId(jobName).orElse(null));
+            }
+            // Lock the claim, so the run holding it cannot end (and hand the job on) while we queue.
+            List<Long> holder = jdbc.queryForList("SELECT run_id FROM job_lock WHERE job_name = ? FOR UPDATE",
+                    Long.class, jobName);
+            if (holder.isEmpty()) {
+                continue; // it ended meanwhile: try to claim again
+            }
+            Integer queued = jdbc.queryForObject("SELECT COUNT(*) FROM job_instance WHERE job_name = ?"
+                    + " AND status = 'QUEUED' AND id <> ?", Integer.class, jobName, saved.getId());
+            if (queued != null && queued >= queueCapacity) {
+                throw new JobAlreadyRunningException(jobName, holder.getFirst(), queueCapacity);
+            }
+            run.setStatus(RunStatus.QUEUED);
+            run.setNodeId(null);
+            jobInstanceRepository.save(run);
+            return false;
         }
-        jdbc.update("UPDATE job_instance SET heartbeat_at = CURRENT_TIMESTAMP WHERE id = ?", saved.getId());
-        onCreated.accept(saved.getId());
-        return run;
+        throw new IllegalStateException("Could not claim or queue job '" + jobName + "' after " + CLAIM_TRIES + " tries");
+    }
+
+    private boolean claim(String jobName, Long runId) {
+        return jdbc.update("INSERT INTO job_lock (job_name, run_id, claimed_at) VALUES (?, ?, CURRENT_TIMESTAMP)"
+                + " ON CONFLICT DO NOTHING", jobName, runId) == 1;
     }
 
     @Override
     @Transactional
-    public JobInstance finishRun(JobInstance run) {
+    public Optional<Long> finishRun(JobInstance run) {
         jobInstanceRepository.save(run);
-        releaseJob(run.getJobName(), run.getId());
-        return run;
+        return releaseJob(run.getJobName(), run.getId());
+    }
+
+    @Override
+    @Transactional
+    public Optional<JobInstance> claimQueued(Long runId, String nodeId, String definitionHash, LongConsumer onClaimed) {
+        Instant now = Instant.now();
+        int updated = jdbc.update("UPDATE job_instance SET status = 'RUNNING', node_id = ?, definition_hash = ?,"
+                        + " start_time = ?, last_updated_date = ?, heartbeat_at = CURRENT_TIMESTAMP"
+                        + " WHERE id = ? AND status = 'QUEUED'"
+                        + " AND EXISTS (SELECT 1 FROM job_lock l WHERE l.run_id = job_instance.id)",
+                nodeId, definitionHash, Timestamp.from(now), Timestamp.from(now), runId);
+        if (updated == 0) {
+            return Optional.empty();
+        }
+        onClaimed.accept(runId);
+        return jobInstanceRepository.findById(runId);
+    }
+
+    @Override
+    @Transactional
+    public QueuedEnd endQueued(Long runId, RunStatus status, String reason) {
+        Instant now = Instant.now();
+        String stored = reason.length() > 4000 ? reason.substring(0, 4000) : reason;
+        int updated = jdbc.update("UPDATE job_instance SET status = ?, failure_reason = ?, end_time = ?,"
+                        + " last_updated_date = ? WHERE id = ? AND status = 'QUEUED'",
+                status.name(), stored, Timestamp.from(now), Timestamp.from(now), runId);
+        if (updated == 0) {
+            return new QueuedEnd(false, null);
+        }
+        String jobName = jdbc.queryForObject("SELECT job_name FROM job_instance WHERE id = ?", String.class, runId);
+        return new QueuedEnd(true, releaseJob(jobName, runId).orElse(null));
+    }
+
+    @Override
+    public List<Long> queuedClaimHolders() {
+        return jdbc.queryForList("SELECT ji.id FROM job_instance ji JOIN job_lock l ON l.run_id = ji.id"
+                + " WHERE ji.status = 'QUEUED' ORDER BY ji.id", Long.class);
+    }
+
+    @Override
+    public int queuedCount(String jobName) {
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM job_instance WHERE job_name = ? AND status = 'QUEUED'",
+                Integer.class, jobName);
+        return count == null ? 0 : count;
+    }
+
+    @Override
+    public List<Long> triggeredRuns(Long runId) {
+        return jdbc.queryForList("SELECT id FROM job_instance WHERE triggered_by_run_id = ? ORDER BY id", Long.class, runId);
+    }
+
+    @Override
+    public boolean ranSince(String jobName, Instant time) {
+        // A run that ended before `time` was over by then; any other run was running at `time` or started later.
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM job_instance WHERE job_name = ?"
+                + " AND dry_run = FALSE AND replay_of_id IS NULL AND (end_time IS NULL OR end_time >= ?)", Integer.class, jobName, Timestamp.from(time));
+        return count != null && count > 0;
     }
 
     @Override
@@ -68,12 +155,30 @@ public class JobInstanceServiceImpl implements JobInstanceService {
 
     @Override
     public Optional<JobInstance> findLatestRun(String jobName) {
-        return jobInstanceRepository.findFirstByJobNameAndDryRunFalseOrderByIdDesc(jobName);
+        // A run is given a node when it starts: a finished run without one was queued and never started.
+        return jdbc.queryForList("SELECT id FROM job_instance WHERE job_name = ? AND dry_run = FALSE"
+                        + " AND (node_id IS NOT NULL OR status IN ('RUNNING', 'QUEUED')) ORDER BY id DESC LIMIT 1",
+                        Long.class, jobName).stream().findFirst().flatMap(jobInstanceRepository::findById);
     }
 
     @Override
     public List<JobInstance> recentRuns(String jobName, int limit) {
         return jobInstanceRepository.findByJobNameOrderByIdDesc(jobName, Limit.of(limit));
+    }
+
+    @Override
+    public List<JobInstance> finishedRuns(String jobName, int limit, boolean includeDryRuns) {
+        return includeDryRuns
+                ? jobInstanceRepository.findByJobNameAndStatusInAndReplayOfIdIsNullOrderByIdDesc(jobName, FINISHED,
+                Limit.of(limit))
+                : jobInstanceRepository.findByJobNameAndStatusInAndReplayOfIdIsNullAndDryRunFalseOrderByIdDesc(jobName,
+                FINISHED, Limit.of(limit));
+    }
+
+    @Override
+    public Optional<JobInstance> lastRunWithStatus(String jobName, RunStatus status) {
+        return jobInstanceRepository.findFirstByJobNameAndStatusAndReplayOfIdIsNullAndDryRunFalseOrderByIdDesc(jobName,
+                status);
     }
 
     @Override
@@ -150,11 +255,21 @@ public class JobInstanceServiceImpl implements JobInstanceService {
     @Override
     public int releaseOrphanClaims() {
         return jdbc.update("DELETE FROM job_lock WHERE NOT EXISTS (SELECT 1 FROM job_instance ji"
-                + " WHERE ji.id = job_lock.run_id AND ji.status = 'RUNNING')");
+                + " WHERE ji.id = job_lock.run_id AND ji.status IN ('RUNNING', 'QUEUED'))");
     }
 
     @Override
-    public void releaseJob(String jobName, Long runId) {
-        jdbc.update("DELETE FROM job_lock WHERE job_name = ? AND run_id = ?", jobName, runId);
+    public Optional<Long> releaseJob(String jobName, Long runId) {
+        if (jdbc.update("DELETE FROM job_lock WHERE job_name = ? AND run_id = ?", jobName, runId) == 0) {
+            return Optional.empty();
+        }
+        // Starts that queued did so holding the claim's row lock, so none is missed between the delete and this.
+        List<Long> next = jdbc.queryForList("SELECT id FROM job_instance WHERE job_name = ? AND status = 'QUEUED'"
+                + " ORDER BY id LIMIT 1", Long.class, jobName);
+        if (next.isEmpty()) {
+            return Optional.empty();
+        }
+        claim(jobName, next.getFirst());
+        return Optional.of(next.getFirst());
     }
 }

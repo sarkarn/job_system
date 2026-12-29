@@ -5,6 +5,7 @@ import com.nns.job.system.core.error.JobAlreadyRunningException;
 import com.nns.job.system.db.entity.JobInstance;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -13,26 +14,73 @@ import java.util.function.LongConsumer;
 
 public interface JobInstanceService {
 
+    /** A QUEUED run that was ended without running, and the queued run its job was handed to, if any. */
+    record QueuedEnd(boolean ended, Long nextRunId) {
+    }
+
     /**
      * Saves a new run and claims its job, in one transaction: at most one run per job is active.
+     * If the job is held and {@code queueCapacity} is above zero, the run is saved QUEUED instead,
+     * unless that many runs are queued already.
      *
-     * @param onCreated called with the run's id before the transaction commits
-     * @throws JobAlreadyRunningException if another run holds the job; nothing is saved then
+     * @param onCreated called with the run's id before the transaction commits, if the run started
+     * @return true if the run started, false if it was queued
+     * @throws JobAlreadyRunningException if another run holds the job and the run cannot queue; nothing is saved then
      */
-    JobInstance startRun(JobInstance run, String jobName, LongConsumer onCreated);
+    boolean startRun(JobInstance run, int queueCapacity, LongConsumer onCreated);
 
-    /** Saves the run's end and releases its job, in one transaction. */
-    JobInstance finishRun(JobInstance run);
+    /**
+     * Saves the run's end and releases its job, in one transaction. If runs are queued for the
+     * job, the oldest gets the job's claim in the same transaction.
+     *
+     * @return the queued run that now holds the job, for the caller to start
+     */
+    Optional<Long> finishRun(JobInstance run);
+
+    /**
+     * Starts a QUEUED run that holds its job's claim: marks it RUNNING on this node.
+     *
+     * @param onClaimed called with the run's id before the transaction commits
+     * @return the run, or empty if it is not QUEUED or does not hold the claim (another node started it)
+     */
+    Optional<JobInstance> claimQueued(Long runId, String nodeId, String definitionHash, LongConsumer onClaimed);
+
+    /**
+     * Ends a QUEUED run without running it (cancelled, or its job is gone). If it held its job's
+     * claim, the claim goes to the next queued run.
+     */
+    QueuedEnd endQueued(Long runId, RunStatus status, String reason);
+
+    /** QUEUED runs that hold their job's claim, so are due to start, oldest first. */
+    List<Long> queuedClaimHolders();
+
+    /** How many runs of the job are QUEUED. */
+    int queuedCount(String jobName);
+
+    /** The runs started by this run's end (trigger CHAIN), oldest first. */
+    List<Long> triggeredRuns(Long runId);
+
+    /**
+     * Whether a run of the job was running at {@code time} or started after it (QUEUED runs count).
+     * Dry runs and replays are left out: they do not do the job's work.
+     */
+    boolean ranSince(String jobName, Instant time);
 
     JobInstance updateJobInstance(JobInstance jobInstance);
 
     Optional<JobInstance> findById(Long id);
 
-    /** The job's most recent run, dry runs left out. */
+    /** The job's most recent run, dry runs and queued runs that ended without starting left out. */
     Optional<JobInstance> findLatestRun(String jobName);
 
     /** The job's most recent runs, newest first, dry runs included. */
     List<JobInstance> recentRuns(String jobName, int limit);
+
+    /** The job's most recent finished runs, newest first; replays left out, dry runs too unless asked for. */
+    List<JobInstance> finishedRuns(String jobName, int limit, boolean includeDryRuns);
+
+    /** The job's most recent run with this status, dry runs and replays left out. */
+    Optional<JobInstance> lastRunWithStatus(String jobName, RunStatus status);
 
     List<JobInstance> findByStatus(RunStatus status);
 
@@ -45,7 +93,8 @@ public interface JobInstanceService {
     /**
      * Marks the run FAILED with this reason and releases its job, but only if it is RUNNING and
      * no live node runs it: it was started by {@code thisNode} (which no longer runs it), or its
-     * node has not stamped it for {@code heartbeatTimeout} of database time.
+     * node has not stamped it for {@code heartbeatTimeout} of database time. A queued run may get
+     * the job; the stale-run sweeper starts it.
      *
      * @return false if the run had ended, or is still alive on another node
      */
@@ -65,9 +114,14 @@ public interface JobInstanceService {
      */
     boolean requestCancel(Long runId, String reason);
 
-    /** Releases claims held by runs that are not RUNNING. @return how many were released */
+    /** Releases claims held by runs that are neither RUNNING nor QUEUED. @return how many were released */
     int releaseOrphanClaims();
 
-    /** Clears the job's claim if {@code runId} holds it. */
-    void releaseJob(String jobName, Long runId);
+    /**
+     * Clears the job's claim if {@code runId} holds it, and hands it to the job's oldest QUEUED run.
+     * Call it inside a transaction.
+     *
+     * @return the queued run that now holds the job
+     */
+    Optional<Long> releaseJob(String jobName, Long runId);
 }

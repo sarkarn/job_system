@@ -1,6 +1,7 @@
 package com.nns.job.system.core;
 
 import com.nns.job.system.core.retry.RetryPolicy;
+import com.nns.job.system.definition.DefinitionMasker;
 import com.nns.job.system.definition.JavaJobDefinition;
 
 import java.util.LinkedHashMap;
@@ -50,7 +51,12 @@ public final class JavaJobFactory implements JobFactory {
         return definition.notification();
     }
 
-    /** The definition as written (merged with environment overrides); Java jobs hold no credentials. */
+    @Override
+    public RunPolicy runPolicy() {
+        return definition.runPolicy();
+    }
+
+    /** The definition as written (merged with environment overrides), with webhook credentials masked. */
     @Override
     public Map<String, Object> describe() {
         Map<String, Object> shown = new LinkedHashMap<>();
@@ -64,9 +70,21 @@ public final class JavaJobFactory implements JobFactory {
             shown.put("schedule", definition.schedule());
         }
         if (definition.notification() != null) {
-            shown.put("notification", definition.notification());
+            shown.put("notification", DefinitionMasker.maskObject(definition.notification()));
         }
+        putIfSet(shown, "timeoutMinutes", definition.timeoutMinutes());
+        putIfSet(shown, "onOverlap", definition.onOverlap());
+        putIfSet(shown, "queueLimit", definition.queueLimit());
+        putIfSet(shown, "onSuccess", definition.onSuccess());
+        putIfSet(shown, "onPartial", definition.onPartial());
+        putIfSet(shown, "onFailure", definition.onFailure());
         return shown;
+    }
+
+    private static void putIfSet(Map<String, Object> shown, String key, Object value) {
+        if (value != null) {
+            shown.put(key, value);
+        }
     }
 
     @Override

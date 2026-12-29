@@ -647,22 +647,39 @@ Put `my-test-definitions/jobs/*.json` (and `connections.json` if needed) under `
 
 ---
 
-## 7. Schedule it and set up notifications
+## 7. Schedule it, set up notifications and control its runs
 
 Add a `schedule` and a `notification` block to the job file:
 
 ```json
 {
-  "schedule": {"cron": "0 0 2 * * *", "enabled": true, "enabledEnvironments": ["dev", "prod"]},
-  "notification": {"on": ["PARTIAL", "FAILED"], "to": ["data-owners@example.com"], "subject": "Customer load"}
+  "schedule": {"cron": "0 0 2 * * *", "timeZone": "Europe/London", "enabled": true,
+               "enabledEnvironments": ["dev", "prod"], "catchUp": true},
+  "notification": {"on": ["PARTIAL", "FAILED"], "to": ["data-owners@example.com"], "subject": "Customer load",
+                   "webhooks": [{"url": "https://hooks.example.com/jobs",
+                                 "headers": {"Authorization": {"secret": "hook-token"}}}]}
 }
 ```
 
-- **`cron`.** Uses Spring cron syntax (second, minute, hour, day, month, weekday), in UTC. The example runs at 02:00 UTC every day.
+- **`cron`.** Uses Spring cron syntax (second, minute, hour, day, month, weekday). The example runs at 02:00 every day.
+- **`timeZone`.** The time zone the cron is read in: an IANA name such as `Europe/London` or `America/Chicago`. The default is `UTC`. In a zone with summer time, `02:00` stays `02:00` local time all year.
 - **Where the schedule runs.** It runs only in the environments listed in `enabledEnvironments`, so you can turn it on in `dev` first. With `"enabled": false` it doesn't run on a schedule anywhere, but the job can still be started through the API.
-- **Overlapping runs.** A job runs once at a time across all nodes. If the schedule fires while a run is still going, that firing is skipped with a warning.
+- **`catchUp`.** With `true`, if the application was down at the job's slot, the job runs once when the application starts, as a `CATCH_UP` run. It looks back `catchUpWindow` (an ISO-8601 duration, default `P1D`). Several missed slots give one run. A job that has never run isn't caught up: a new job first runs at its next slot. Use it for jobs that must run every day even after an outage.
+- **Overlapping runs.** A job runs once at a time across all nodes. If the schedule fires while a run is still going, that firing is skipped with a warning, unless the job queues (see below).
 - **`notification.on`.** Defaults to `PARTIAL` and `FAILED`. `subject` defaults to the job name.
 - **How notifications are sent.** Emails are sent when `SPRING_MAIL_HOST` is configured; otherwise notifications are only logged. Failed records are attached as a CSV file with page, stage, record key and error, never source data.
+- **`webhooks`.** Each webhook gets a JSON `POST` for the events in its `on`: `STARTED`, `SUCCEEDED`, `PARTIAL`, `FAILED`, `CANCELLED` and `LAUNCH_FAILED`. The default is `PARTIAL`, `FAILED` and `LAUNCH_FAILED`. Put tokens in headers as secret references, never in the file. With webhooks, `to` may be left out. Set `JOB_PUBLIC_URL` so the `runUrl` in each message is a full link.
+
+The job file can also control how its runs behave:
+
+```json
+{"timeoutMinutes": 90, "onOverlap": "queue", "queueLimit": 2,
+ "onSuccess": ["CustomerReport"], "onFailure": ["CustomerCleanup"]}
+```
+
+- **`timeoutMinutes`.** A run that takes longer is cancelled. Without it, the global limit `job-system.runs.max-duration` (6h) applies.
+- **`onOverlap`.** `skip` (the default) refuses a start while the job runs. `queue` saves it as a `QUEUED` run that starts when the current run ends; `queueLimit` (default 1) caps how many wait. Dry runs, resumes and replays are never queued.
+- **`onSuccess`, `onPartial`, `onFailure`.** Jobs to start when a run ends `SUCCEEDED`, `PARTIAL` or `FAILED`. Use them instead of guessing a later cron time for a job that depends on this one. Names must be loaded jobs, and chains may not loop.
 
 ---
 
@@ -701,8 +718,9 @@ To check an existing job's definition files before a restart, call `GET /api/job
 - [ ] For incremental jobs, `initial` is right and `watermarkPolicy` is chosen on purpose.
 - [ ] `logPayloads` is on only if storing failed source records is acceptable.
 - [ ] `rateLimitPerMinute` respects the source system's limits.
-- [ ] The schedule's `enabledEnvironments` lists the environments where it should run, and the cron time is in UTC.
-- [ ] Notifications go to a team mailbox, not to one person.
+- [ ] The schedule's `enabledEnvironments` lists the environments where it should run, and the cron time is right for its `timeZone` (UTC if not set).
+- [ ] `timeoutMinutes` is set if a normal run is much shorter than 6 hours.
+- [ ] Notifications go to a team mailbox or channel, not to one person. Webhook tokens are secret references.
 - [ ] Java jobs: tasks are safe to repeat, respect interruption and throw the right exception classes.
 
 ---
@@ -718,12 +736,20 @@ To check an existing job's definition files before a restart, call `GET /api/job
 | `handler: no GenericHandler bean named 'x'` | The bean's name differs from `handler`, or the class doesn't extend `GenericHandler`. |
 | `404` when starting a job | The job isn't loaded. Check `jobName` (case matters), that the file is under `jobs/`, and which definitions location is in use. |
 | `409 ... is disabled` | `"enabled": false` in the job file or in the environment's override file. |
-| `409 ... already running (run N)` | Wait for run N, or cancel it with `POST /api/runs/N/cancel`. |
+| `409 ... already running (run N)` | Wait for run N, or cancel it with `POST /api/runs/N/cancel`. To wait in line instead, set `"onOverlap": "queue"`. |
+| `409 ... its queue is full (queueLimit N)` | N runs are already waiting. Cancel one, or raise `queueLimit`. |
+| A run stays `QUEUED` | It waits for the run holding the job; see `GET /api/jobs/{jobName}`. If that run ended and nothing started, the sweep starts it within `job-system.runs.sweep-interval`. |
+| `chains form a loop: A -> B -> A` | Chained jobs may not start themselves, directly or through other jobs. Remove one link. |
+| `onSuccess: unknown job 'X'` | The chained job isn't loaded. Check its name and that its file is under `jobs/`. |
+| A chained job didn't run | It was disabled or already running. The log, and webhooks with `LAUNCH_FAILED`, say which. Chains don't follow `CANCELLED` runs, dry runs or replays. |
+| A run ended `CANCELLED` with "ran longer than its job's timeoutMinutes" | Raise `timeoutMinutes`, or find out why the run was slow. |
+| A webhook isn't received | Look in the log for warnings about "the ... webhook of job 'X'" (the URL is shown with query values masked). Network errors, 408, 429 and 5xx are tried 3 times. |
 | `503` when starting | Too many runs are waiting. Raise `job-system.runs.queue-capacity`, or try again later. |
 | The run ends `PARTIAL` | Some records failed. See `GET /api/runs/{id}/failures`. Fix the cause, then replay (if `logPayloads` is on) or run again. |
 | The run ends `FAILED` | See `failureReason` in `GET /api/runs/{id}`. After fixing the cause, `POST /api/runs/{id}/resume` carries on from the last page saved. |
 | Reads from a source fail at once, without calling it | The source connection has been failing. The breaker tries again after its wait time; see "Circuit breakers" in the README. |
-| The schedule never fires | The current environment isn't in `enabledEnvironments`, the schedule has `"enabled": false`, or `JOB_SCHEDULING_ENABLED=false`. Remember that cron times are in UTC. |
+| The schedule never fires | The current environment isn't in `enabledEnvironments`, the schedule has `"enabled": false`, or `JOB_SCHEDULING_ENABLED=false`. Remember that cron times are in UTC unless `timeZone` is set. |
+| `schedule.timeZone: unknown time zone` | Use an IANA name such as `Europe/London`, not an abbreviation such as `EST`. |
 | A secret isn't found when the run starts | Set `SECRET_<NAME>`: upper case, with `-` replaced by `_`. For example, `warehouse-pg-password` becomes `SECRET_WAREHOUSE_PG_PASSWORD`. |
 
 ---
@@ -758,7 +784,11 @@ To check an existing job's definition files before a restart, call `GET /api/job
 | `errorHandling.watermarkPolicy` | | `hold_on_failure` | or `advance_past_failures` |
 | `tracking.writeLogScope` | | `batch` | `none`, `batch` or `record` |
 | `tracking.logPayloads` | | `false` | Needed for replay |
-| `schedule` | | | `cron`, `enabled`, `enabledEnvironments` |
-| `notification` | | | `on`, `to`, `subject` |
+| `schedule` | | | `cron`, `timeZone` (`UTC`), `enabled`, `enabledEnvironments`, `catchUp` (`false`), `catchUpWindow` (`P1D`) |
+| `notification` | | | `on`, `to`, `subject`, `webhooks` (`url`, `on`, `headers`) |
+| `timeoutMinutes` | | `job-system.runs.max-duration` | At least 1 |
+| `onOverlap` | | `skip` | or `queue` |
+| `queueLimit` | | 1 | Only with `"onOverlap": "queue"` |
+| `onSuccess` / `onPartial` / `onFailure` | | `[]` | Job names to start after the run |
 
-A Java job's file takes `jobName`, `description`, `enabled`, `factory` (required), `schedule` and `notification`.
+A Java job's file takes `jobName`, `description`, `enabled`, `factory` (required), `schedule`, `notification`, `timeoutMinutes`, `onOverlap`, `queueLimit`, `onSuccess`, `onPartial` and `onFailure`.

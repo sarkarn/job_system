@@ -65,6 +65,11 @@ public final class PipelineJobFactory implements JobFactory {
         return job.definition().notification();
     }
 
+    @Override
+    public com.nns.job.system.core.RunPolicy runPolicy() {
+        return job.definition().runPolicy();
+    }
+
     /** The job's definition with secret values masked; secret references are kept. */
     @Override
     public Map<String, Object> describe() {

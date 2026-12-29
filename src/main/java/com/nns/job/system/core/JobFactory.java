@@ -48,6 +48,11 @@ public interface JobFactory {
         return null;
     }
 
+    /** Timeout, what happens to a start while the job runs, and the jobs started after a run. */
+    default RunPolicy runPolicy() {
+        return RunPolicy.DEFAULT;
+    }
+
     /** Runs once per job instance before any task starts; may be {@code null}. */
     default JobInstancePreExecuteCallback preExecuteCallback() {
         return null;

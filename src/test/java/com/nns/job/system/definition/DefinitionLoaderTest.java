@@ -151,4 +151,21 @@ class DefinitionLoaderTest {
                         p -> assertThat(p).isEqualTo("jobs/c_jobs_and_more.json: a file of several jobs holds only"
                                 + " {\"jobs\": [...]}")));
     }
+
+    @Test
+    void chainsAndRunControl_areChecked_unknownJobsAndLoopsIncluded() {
+        assertThatThrownBy(() -> loadAll("chains_invalid", "local"))
+                .isInstanceOfSatisfying(DefinitionException.class, ex -> assertThat(ex.problems()).satisfiesExactlyInAnyOrder(
+                        p -> assertThat(p).startsWith("jobs/jobs.json (job 'BadOverlap'): ")
+                                .contains("onOverlap must be \"skip\" or \"queue\", was \"sometimes\""),
+                        p -> assertThat(p).startsWith("jobs/jobs.json (job 'LimitWithoutQueue'): ")
+                                .contains("queueLimit is only used with \"onOverlap\": \"queue\""),
+                        p -> assertThat(p).startsWith("jobs/jobs.json (job 'ZeroTimeout'): ")
+                                .contains("timeoutMinutes must be at least 1, was 0"),
+                        p -> assertThat(p).isEqualTo("jobs/jobs.json (job 'C'): onPartial: unknown job 'Missing'"),
+                        p -> assertThat(p).isEqualTo("jobs/jobs.json (job 'A'): chains form a loop: A -> B -> C -> A"
+                                + " (a job may not start itself, directly or through other jobs)"),
+                        p -> assertThat(p).isEqualTo("jobs/jobs.json (job 'Self'): chains form a loop: Self -> Self"
+                                + " (a job may not start itself, directly or through other jobs)")));
+    }
 }

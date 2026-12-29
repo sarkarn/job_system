@@ -19,6 +19,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 
 /**
  * Runs one instance of a job. {@link #begin()} records the run and claims the job (at most one
@@ -38,7 +39,11 @@ public class JobExecutor {
     /** How long a cancelled run waits for its tasks to stop before it gives up on them. */
     private static final Duration STOP_WAIT = Duration.ofSeconds(30);
 
-    /** What every job execution needs, shared across runs. */
+    /**
+     * What every job execution needs, shared across runs.
+     *
+     * @param startQueued starts a queued run that was just handed its job's claim
+     */
     record Dependencies(AsyncTaskExecutor taskExecutor,
                         RetryPolicy defaultRetryPolicy,
                         Sleeper sleeper,
@@ -46,24 +51,42 @@ public class JobExecutor {
                         JobInstanceService jobInstanceService,
                         JobTaskInstanceService jobTaskInstanceService,
                         ActiveRuns activeRuns,
-                        List<RunListener> listeners) {
+                        List<RunListener> listeners,
+                        LongConsumer startQueued) {
+
+        Dependencies(AsyncTaskExecutor taskExecutor, RetryPolicy defaultRetryPolicy, Sleeper sleeper,
+                     String environment, JobInstanceService jobInstanceService,
+                     JobTaskInstanceService jobTaskInstanceService, ActiveRuns activeRuns,
+                     List<RunListener> listeners) {
+            this(taskExecutor, defaultRetryPolicy, sleeper, environment, jobInstanceService, jobTaskInstanceService,
+                    activeRuns, listeners, runId -> { });
+        }
     }
 
     private final String jobName;
     private final JobFactory jobFactory;
     private final RunTrigger trigger;
     private final RunOptions options;
+    private final RunOrigin origin;
     private final Dependencies deps;
-    private final JobInstance jobInstance = new JobInstance();
-    private final JobInstanceLifeCycleCallback lifeCycle;
+    private JobInstance jobInstance = new JobInstance();
+    private JobInstanceLifeCycleCallback lifeCycle;
     private RunControl control;
     private String definitionHash;
+    /** The queued run this run's end handed the job to. */
+    private Long handedTo;
 
     JobExecutor(String jobName, JobFactory jobFactory, RunTrigger trigger, RunOptions options, Dependencies deps) {
+        this(jobName, jobFactory, trigger, options, RunOrigin.NONE, deps);
+    }
+
+    JobExecutor(String jobName, JobFactory jobFactory, RunTrigger trigger, RunOptions options, RunOrigin origin,
+                Dependencies deps) {
         this.jobName = jobName;
         this.jobFactory = jobFactory;
         this.trigger = trigger;
         this.options = options;
+        this.origin = origin;
         this.deps = deps;
         this.lifeCycle = new JobInstanceLifeCycleCallback(jobInstance, deps.jobInstanceService());
     }
@@ -86,7 +109,30 @@ public class JobExecutor {
      * @throws com.nns.job.system.core.error.JobAlreadyRunningException if the job has a run in progress
      */
     RunControl begin() {
+        RunControl started = begin(0);
+        if (started == null) {
+            throw new IllegalStateException("A run that cannot queue was queued");
+        }
+        return started;
+    }
+
+    /** The run's id once {@link #begin} has recorded it (also when it was queued). */
+    Long runId() {
+        return jobInstance.getId();
+    }
+
+    /**
+     * Records the run as RUNNING and claims the job, or records it QUEUED if the job is running and
+     * up to {@code queueCapacity} runs may wait.
+     *
+     * @return the run's control, already in {@link ActiveRuns}; {@code null} if the run was queued
+     * @throws com.nns.job.system.core.error.JobAlreadyRunningException if the job has a run in progress
+     *         and the run cannot queue
+     */
+    RunControl begin(int queueCapacity) {
         jobInstance.setJobName(jobName);
+        jobInstance.setScheduledFor(origin.scheduledFor());
+        jobInstance.setTriggeredByRunId(origin.triggeredByRunId());
         jobInstance.setTriggerSource(trigger);
         jobInstance.setEnvironment(deps.environment());
         jobInstance.setDryRun(options.dryRun());
@@ -97,17 +143,50 @@ public class JobExecutor {
         try {
             // Registered before the row commits, so a committed RUNNING row that is not in
             // ActiveRuns always belongs to an application that stopped.
-            lifeCycle.onStart(jobName, id -> {
-                control = new RunControl(id, jobName);
+            boolean started = lifeCycle.onStart(queueCapacity, id -> {
+                control = newControl(id);
                 deps.activeRuns().add(control);
             });
+            return started ? control : null;
         } catch (RuntimeException ex) {
             if (control != null) {
                 deps.activeRuns().remove(control.runId());
+                control = null;
             }
             throw ex;
         }
-        return control;
+    }
+
+    /**
+     * Starts a QUEUED run that holds its job's claim: marks it RUNNING on this node.
+     *
+     * @return the run's control, already in {@link ActiveRuns}; {@code null} if another node started it
+     */
+    RunControl adopt(Long runId) {
+        try {
+            JobInstance claimed = deps.jobInstanceService().claimQueued(runId, deps.activeRuns().nodeId(),
+                    definitionHash, id -> {
+                        control = newControl(id);
+                        deps.activeRuns().add(control);
+                    }).orElse(null);
+            if (claimed == null) {
+                return null;
+            }
+            jobInstance = claimed;
+            lifeCycle = new JobInstanceLifeCycleCallback(jobInstance, deps.jobInstanceService());
+            log.info("Started queued job instance {} (job '{}', trigger {})", runId, jobName, jobInstance.getTriggerSource());
+            return control;
+        } catch (RuntimeException ex) {
+            if (control != null) {
+                deps.activeRuns().remove(control.runId());
+                control = null;
+            }
+            throw ex;
+        }
+    }
+
+    private RunControl newControl(Long id) {
+        return new RunControl(id, jobName, jobFactory.runPolicy().timeout());
     }
 
     /** The run could not be started after {@link #begin()}: records it FAILED and releases the job. */
@@ -115,9 +194,25 @@ public class JobExecutor {
         JobOutcome outcome = new JobOutcome();
         outcome.jobFailed(reason, null);
         try {
-            lifeCycle.onFinish(outcome);
+            handedTo = lifeCycle.onFinish(outcome).orElse(null);
         } finally {
             deps.activeRuns().remove(control.runId());
+        }
+        startNext();
+    }
+
+    /** Starts the queued run this run's end handed the job to, if any. */
+    private void startNext() {
+        Long next = handedTo;
+        handedTo = null;
+        if (next == null) {
+            return;
+        }
+        try {
+            deps.startQueued().accept(next);
+        } catch (RuntimeException ex) {
+            // It holds the claim, so the stale-run sweeper starts it.
+            log.warn("Could not start queued run {} of job '{}' yet: {}", next, jobName, ex.toString());
         }
     }
 
@@ -136,6 +231,7 @@ public class JobExecutor {
             notifyListeners(listener -> listener.runFinished(jobFactory, jobInstance));
             return jobInstance;
         } finally {
+            startNext(); // also after an Error, which ended the run and handed its job on
             MDC.remove(MDC_JOB);
             MDC.remove(MDC_RUN);
             if (entered) {
@@ -154,14 +250,14 @@ public class JobExecutor {
             outcome.jobFailed(ErrorMessages.describe(ex), ex);
         } catch (Error err) {
             outcome.jobFailed(ErrorMessages.describe(err), err);
-            lifeCycle.onFinish(outcome);
+            handedTo = lifeCycle.onFinish(outcome).orElse(null);
             throw err;
         }
         if (control.isCancelled()) {
             outcome.cancelled(control.cancelReason());
         }
         Thread.interrupted(); // a late cancel must not break saving the run's end
-        lifeCycle.onFinish(outcome);
+        handedTo = lifeCycle.onFinish(outcome).orElse(null);
     }
 
     private void runTasks(JobOutcome outcome) throws Exception {
@@ -176,7 +272,8 @@ public class JobExecutor {
         RetryPolicy jobPolicy = jobFactory.retryPolicy();
         RetryPolicy retryPolicy = jobPolicy != null ? jobPolicy : deps.defaultRetryPolicy();
         Consumer<Exception> onRetry = error -> notifyListeners(listener -> listener.retrying(jobName, error));
-        List<Task> tasks = jobFactory.createTasks(new RunContext(control.runId(), jobName, options));
+        List<Task> tasks = jobFactory.createTasks(new RunContext(control.runId(), jobName, options,
+                jobInstance.getScheduledFor()));
         List<JobTaskExecutor> runners = new ArrayList<>(tasks.size());
         List<Future<JobTaskResult>> futures = new ArrayList<>(tasks.size());
         try {

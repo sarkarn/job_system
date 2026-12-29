@@ -113,6 +113,8 @@ class OperationsTest {
     RunHeartbeat heartbeat;
     @Autowired
     ClusterLocks locks;
+    @Autowired
+    org.springframework.beans.factory.ObjectProvider<com.nns.job.system.core.JobRunner> runnerProvider;
 
     @AfterEach
     void releaseBlockedRuns() {
@@ -196,7 +198,7 @@ class OperationsTest {
                 properties.definitions(), noTime, properties.retention(), properties.security(), properties.notification(),
                 properties.scheduling(), properties.circuitBreaker());
 
-        assertThat(new StaleRunSweeper(runs, activeRuns, abandonedRuns, scheduler, strict, ClusterLocks.local()).sweep()).isEqualTo(1);
+        assertThat(new StaleRunSweeper(runs, activeRuns, abandonedRuns, scheduler, strict, ClusterLocks.local(), runnerProvider).sweep()).isEqualTo(1);
 
         assertThat(waitForEnd(runId)).isEqualTo("CANCELLED");
         mockMvc.perform(get("/api/runs/{id}", runId))

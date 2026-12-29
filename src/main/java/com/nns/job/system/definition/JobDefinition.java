@@ -2,6 +2,7 @@ package com.nns.job.system.definition;
 
 import com.nns.job.system.core.JobSchedule;
 import com.nns.job.system.core.NotificationSettings;
+import com.nns.job.system.core.RunPolicy;
 
 import java.util.List;
 import java.util.regex.Pattern;
@@ -17,14 +18,31 @@ import java.util.regex.Pattern;
  * @param handler     name of a GenericHandler bean that replaces the default extract/transform/load
  * @param schedule     optional; when the job runs by itself, and in which environments
  * @param notification optional; who is told about the job's runs
+ * @param timeoutMinutes optional; see {@link RunPolicy}, as are onOverlap, queueLimit, onSuccess, onPartial and onFailure
  */
 public record JobDefinition(String jobName, String description, Boolean enabled, String jobType,
                             List<String> templates, EndpointDefinition source, EndpointDefinition destination,
                             TransformDefinition transform, Incremental incremental, ErrorHandling errorHandling,
                             Tracking tracking, Performance performance, String handler,
-                            JobSchedule schedule, NotificationSettings notification) {
+                            JobSchedule schedule, NotificationSettings notification,
+                            Integer timeoutMinutes, String onOverlap, Integer queueLimit,
+                            List<String> onSuccess, List<String> onPartial, List<String> onFailure) {
 
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_-]{1,100}");
+
+    public JobDefinition(String jobName, String description, Boolean enabled, String jobType,
+                         List<String> templates, EndpointDefinition source, EndpointDefinition destination,
+                         TransformDefinition transform, Incremental incremental, ErrorHandling errorHandling,
+                         Tracking tracking, Performance performance, String handler,
+                         JobSchedule schedule, NotificationSettings notification) {
+        this(jobName, description, enabled, jobType, templates, source, destination, transform, incremental,
+                errorHandling, tracking, performance, handler, schedule, notification,
+                null, null, null, null, null, null);
+    }
+
+    public RunPolicy runPolicy() {
+        return RunPolicy.of(timeoutMinutes, onOverlap, queueLimit, onSuccess, onPartial, onFailure);
+    }
 
     public JobDefinition {
         checkName(jobName);
@@ -40,6 +58,7 @@ public record JobDefinition(String jobName, String description, Boolean enabled,
         performance = performance == null ? Performance.defaults() : performance;
         errorHandling = errorHandling == null ? ErrorHandling.defaults() : errorHandling;
         tracking = tracking == null ? Tracking.defaults() : tracking;
+        RunPolicy.of(timeoutMinutes, onOverlap, queueLimit, onSuccess, onPartial, onFailure);
     }
 
     static void checkName(String jobName) {

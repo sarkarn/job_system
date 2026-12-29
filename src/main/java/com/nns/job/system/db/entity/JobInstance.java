@@ -87,6 +87,14 @@ public class JobInstance {
     @Column(name = "NODE_ID", length = 100)
     private String nodeId;
 
+    /** The schedule slot a SCHEDULE or CATCH_UP run was started for. */
+    @Column(name = "SCHEDULED_FOR")
+    private Instant scheduledFor;
+
+    /** The run whose end started this one (trigger CHAIN). */
+    @Column(name = "TRIGGERED_BY_RUN_ID")
+    private Long triggeredByRunId;
+
     @Column(name = "start_time")
     private Instant startTime;
 

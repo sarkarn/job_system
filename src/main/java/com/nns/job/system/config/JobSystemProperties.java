@@ -77,8 +77,30 @@ public record JobSystemProperties(@DefaultValue("local") String environment,
     public record Security(@DefaultValue List<String> apiKeys) {
     }
 
-    /** @param from sender address of notification emails (env JOB_MAIL_FROM) */
-    public record Notification(@DefaultValue("job-system@localhost") String from) {
+    /**
+     * Notifications about runs.
+     *
+     * @param from            sender address of notification emails (env JOB_MAIL_FROM)
+     * @param publicUrl       where this application is reached, for links to runs in webhooks
+     *                        (env JOB_PUBLIC_URL); blank sends paths such as /api/runs/7
+     * @param webhookTimeout  how long a webhook request may take, connecting included
+     * @param webhookAttempts attempts per webhook request, the first included
+     */
+    public record Notification(@DefaultValue("job-system@localhost") String from,
+                               @DefaultValue("") String publicUrl,
+                               @DefaultValue("10s") Duration webhookTimeout,
+                               @DefaultValue("3") int webhookAttempts) {
+
+        @ConstructorBinding
+        public Notification {
+            if (webhookAttempts < 1) {
+                throw new IllegalArgumentException("job-system.notification.webhook-attempts must be at least 1");
+            }
+        }
+
+        public Notification(String from) {
+            this(from, "", Duration.ofSeconds(10), 3);
+        }
     }
 
     /**

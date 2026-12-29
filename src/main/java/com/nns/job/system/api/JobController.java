@@ -3,7 +3,8 @@ package com.nns.job.system.api;
 import com.nns.job.system.core.JobFactory;
 import com.nns.job.system.core.JobRunner;
 import com.nns.job.system.core.JobSchedule;
-import com.nns.job.system.core.NotificationSettings;
+import com.nns.job.system.core.RunStatus;
+import com.nns.job.system.definition.DefinitionMasker;
 import com.nns.job.system.core.RunTrigger;
 import com.nns.job.system.core.error.JobNotFoundException;
 import com.nns.job.system.db.entity.JobInstance;
@@ -18,6 +19,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -26,20 +28,30 @@ import java.util.Map;
 @RestController
 public class JobController {
 
-    /** A job in GET /api/jobs. */
+    /** A job in GET /api/jobs. {@code queuedRuns} is left out when none are queued. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record JobSummary(String jobName, String jobType, String description, boolean enabled, JobSchedule schedule,
-                             Long runningRunId, RunSummary lastRun) {
+                             Long runningRunId, Integer queuedRuns, RunSummary lastRun) {
     }
 
     /**
-     * GET /api/jobs/{code}: the job and its settings. Secret values never appear: secret
-     * references are shown as written, other credentials are masked.
+     * GET /api/jobs/{jobName}: the job and its settings. Secret values never appear: secret
+     * references are shown as written, other credentials (webhook headers among them) are masked.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record JobDetails(String jobName, String jobType, String description, boolean enabled, JobSchedule schedule,
-                             NotificationSettings notification, Long runningRunId, RunSummary lastRun,
-                             Map<String, Object> definition) {
+                             Map<String, Object> notification, Long runningRunId, Integer queuedRuns,
+                             RunSummary lastRun, Map<String, Object> definition) {
+    }
+
+    /**
+     * GET /api/jobs/{jobName}/stats: figures over the job's last finished runs (replays left out,
+     * dry runs too unless asked for). Durations are in milliseconds; rates and averages are
+     * {@code null} when there are no runs.
+     */
+    public record JobStats(String jobName, int runs, Map<RunStatus, Integer> byStatus, Double successRate,
+                           Long averageDurationMs, Long p95DurationMs, Double averageRecordsRead,
+                           Double averageRecordsLoaded, Double averageRecordsFailed, Instant lastSucceededAt) {
     }
 
     /** GET /api/jobs/{code}/validate. */
@@ -47,6 +59,7 @@ public class JobController {
     }
 
     static final int MAX_RUNS = 200;
+    static final int MAX_STATS_RUNS = 1000;
 
     private final JobRunner jobRunner;
     private final JobInstanceService runs;
@@ -64,7 +77,7 @@ public class JobController {
                 .sorted(Comparator.comparing(JobFactory::jobName))
                 .map(factory -> new JobSummary(factory.jobName(), factory.jobType(), factory.description(),
                         factory.enabled(), factory.schedule(), runs.runningRunId(factory.jobName()).orElse(null),
-                        lastRun(factory.jobName())))
+                        queued(factory.jobName()), lastRun(factory.jobName())))
                 .toList();
     }
 
@@ -72,7 +85,24 @@ public class JobController {
     public JobDetails job(@PathVariable String jobName) {
         JobFactory factory = factory(jobName);
         return new JobDetails(jobName, factory.jobType(), factory.description(), factory.enabled(), factory.schedule(),
-                factory.notification(), runs.runningRunId(jobName).orElse(null), lastRun(jobName), factory.describe());
+                DefinitionMasker.maskObject(factory.notification()), runs.runningRunId(jobName).orElse(null),
+                queued(jobName), lastRun(jobName), factory.describe());
+    }
+
+    /** Figures over the job's last {@code last} finished runs. */
+    @GetMapping("/api/jobs/{jobName}/stats")
+    public JobStats stats(@PathVariable String jobName, @RequestParam(defaultValue = "50") int last,
+                          @RequestParam(defaultValue = "false") boolean includeDryRuns) {
+        factory(jobName);
+        List<JobInstance> finished = runs.finishedRuns(jobName, Math.clamp(last, 1, MAX_STATS_RUNS), includeDryRuns);
+        Instant lastSucceeded = runs.lastRunWithStatus(jobName, RunStatus.SUCCEEDED)
+                .map(JobInstance::getEndTime).orElse(null);
+        return JobStatistics.of(jobName, finished, lastSucceeded);
+    }
+
+    private Integer queued(String jobName) {
+        int count = runs.queuedCount(jobName);
+        return count == 0 ? null : count;
     }
 
     /**

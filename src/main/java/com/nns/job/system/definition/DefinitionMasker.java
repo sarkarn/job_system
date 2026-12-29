@@ -41,6 +41,22 @@ public final class DefinitionMasker {
         return maskMap(raw, Mode.NORMAL);
     }
 
+    /** Any settings object (a notification, say), turned into a map and masked like a definition. */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> maskObject(Object settings) {
+        if (settings == null) {
+            return null;
+        }
+        Map<String, Object> raw = ConfigMapper.mapper().convertValue(settings, Map.class);
+        raw.values().removeIf(java.util.Objects::isNull);
+        return maskMap(raw, Mode.NORMAL);
+    }
+
+    /** A URL with its password and credential-like query parameters masked, for logs. */
+    public static String maskUrl(String url) {
+        return (String) maskValue(url, Mode.NORMAL);
+    }
+
     private enum Mode { NORMAL, ALL_VALUES, AUTH }
 
     @SuppressWarnings("unchecked")

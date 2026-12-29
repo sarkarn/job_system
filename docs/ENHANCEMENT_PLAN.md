@@ -324,7 +324,14 @@ Every new field below is checked when definitions are loaded, so a mistake stops
 
 ---
 
-### Phase 6: Scheduling and run control
+### Phase 6: Scheduling and run control (done)
+
+Built as planned, with these differences:
+- Only plain starts queue (6.2). A dry run, a watermark override, a resume or a replay answers 409 while the job runs, since its options would have to be kept until it starts. Stopping the application starts no queued run; the next sweep after a restart starts the one holding the claim.
+- Webhook events are named by what happened (6.5): `STARTED`, `SUCCEEDED`, `PARTIAL`, `FAILED`, `CANCELLED` and `LAUNCH_FAILED`. One `on` list per webhook chooses among them, and the default is `PARTIAL`, `FAILED` and `LAUNCH_FAILED`. The link property is `job-system.notification.public-url` (`JOB_PUBLIC_URL`). A disabled or removed job is a launch failure too.
+- `includeDryRuns=true` adds dry runs to the statistics (6.6). Replays are always left out: they rework another run's failures and would skew the figures.
+- Catch-up (6.3) counts a slot as covered by any run that was going at that time or started since, including `QUEUED` runs but not dry runs or replays. A job that has never run is not caught up, so deploying or adding a job doesn't start it at once.
+- A queued run that ends without starting (cancelled, or its job switched off) cannot be resumed and doesn't count as the job's latest run, so the run before it can still be resumed.
 
 **Goal:** jobs can depend on each other, missed or overlapping schedule slots are handled on purpose, and the outcome of runs reaches other systems without anyone reading the API.
 
