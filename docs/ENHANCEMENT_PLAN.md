@@ -404,7 +404,9 @@ JOB, JOB_GROUP       dropped: jobs are defined in JSON files only               
 
 All times are `TIMESTAMP WITH TIME ZONE` (UTC instants), except in `SHEDLOCK`.
 
-Planned in Phases 6 and 7, as new migrations (`V2__...` onwards), since V1 has been applied in the local database and may be applied elsewhere:
+The schema stays greenfield: no migration scripts are added. Every schema change, in Phases 6 and 7 and later, is made in `V1__schema.sql` itself, written as if it had always been there. Flyway refuses to start when an applied migration has changed (its checksum no longer matches), so after each change existing databases are recreated: `docker compose down -v` and then `docker compose up -d` locally.
+
+Planned for Phases 6 and 7:
 
 ```
 JOB_INSTANCE         + scheduled_for, triggered_by_run_id; status QUEUED           (Phase 6)
@@ -428,6 +430,7 @@ JOB_PAUSE            new                                                        
 | Which source and destination kinds come first? | Default is REST → Postgres, as in the proof of concept. The README also mentions file processing, so a CSV source can move up from Phase 5. |
 | Deploying on one node or several | Several nodes share the database since 5.4: heartbeats, cancel requests and ShedLock. Each node needs its own `job-system.runs.node-id`. |
 | Definitions in files or in the database | Files (D4). The loader sits behind an interface, so a database-backed loader can be added later. |
+| Editing `V1__schema.sql` breaks a database that already applied it | Flyway's checksum check stops startup instead of running on a wrong schema. Recreate the database after each schema change, which loses its runs, watermarks and write log. Any database whose data must be kept needs its data exported first and loaded back afterwards, or a hand-written `ALTER` script applied followed by `flyway repair`. Neither is a migration script in the project. |
 | Chains form a loop, or one failure sets off many jobs (6.4) | Cycles are rejected at load time. A chained start obeys the target's `onOverlap` policy and its group's `maxConcurrent`, so a chain can't run a job twice at once. |
 | A queued run is lost when a node crashes (6.2) | The queue is in the database, not in memory. The sweeper hands the claim to the oldest queued run when it closes an abandoned run. |
 | Run parameters or run logs hold personal data (7.1, 7.2) | Parameters are for selecting work (a region, a date), not for carrying data, and must not carry secrets. Logs keep the rule that messages name types and lengths, never values. Both are deleted with their runs by retention. |
