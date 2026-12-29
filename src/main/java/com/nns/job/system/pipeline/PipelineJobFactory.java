@@ -2,6 +2,11 @@ package com.nns.job.system.pipeline;
 
 import com.nns.job.system.core.JobFactory;
 import com.nns.job.system.core.JobSchedule;
+import com.nns.job.system.connector.DestinationBinding;
+import com.nns.job.system.connector.SourceBinding;
+import com.nns.job.system.core.JobGroup;
+import com.nns.job.system.definition.ParamTemplates;
+import com.nns.job.system.core.JobParameters;
 import com.nns.job.system.core.NotificationSettings;
 import com.nns.job.system.definition.DefinitionMasker;
 import com.nns.job.system.core.RunContext;
@@ -22,13 +27,33 @@ public final class PipelineJobFactory implements JobFactory {
     private final RecordTransformer transformer;
     private final GenericHandler handler;
     private final PipelineServices services;
+    private final JobGroup group;
+    private final JobParameters parameters;
 
     public PipelineJobFactory(ResolvedJob job, RecordTransformer transformer, GenericHandler handler,
                        PipelineServices services) {
+        this(job, transformer, handler, services, null);
+    }
+
+    /** @param group the group the definition names; null for none */
+    public PipelineJobFactory(ResolvedJob job, RecordTransformer transformer, GenericHandler handler,
+                              PipelineServices services, JobGroup group) {
         this.job = job;
         this.transformer = transformer;
         this.handler = handler;
         this.services = services;
+        this.group = group;
+        this.parameters = job.definition().jobParameters();
+    }
+
+    @Override
+    public JobGroup group() {
+        return group;
+    }
+
+    @Override
+    public JobParameters parameters() {
+        return parameters;
     }
 
     ResolvedJob job() {
@@ -52,7 +77,7 @@ public final class PipelineJobFactory implements JobFactory {
 
     @Override
     public boolean enabled() {
-        return job.definition().enabled();
+        return job.definition().enabled() && (group == null || group.enabled());
     }
 
     @Override
@@ -62,7 +87,8 @@ public final class PipelineJobFactory implements JobFactory {
 
     @Override
     public NotificationSettings notification() {
-        return job.definition().notification();
+        NotificationSettings own = job.definition().notification();
+        return own != null || group == null ? own : group.notification();
     }
 
     @Override
@@ -92,7 +118,31 @@ public final class PipelineJobFactory implements JobFactory {
 
     @Override
     public List<Task> createTasks(RunContext run) {
-        return List.of(new PipelineTask(job, transformer, handler, services, run));
+        return List.of(new PipelineTask(withParameters(run.parameters()), transformer, handler, services, run));
+    }
+
+    /** The job with {@code {{param.x}}} in its source and destination options replaced by the run's values. */
+    private ResolvedJob withParameters(Map<String, Object> parameters) {
+        Map<String, Object> sourceOptions = job.definition().source().options();
+        Map<String, Object> destinationOptions = job.definition().destination().options();
+        boolean source = ParamTemplates.used(sourceOptions);
+        boolean destination = ParamTemplates.used(destinationOptions);
+        if (!source && !destination) {
+            return job;
+        }
+        return new ResolvedJob(job.definition(), job.jobType(), job.file(),
+                source ? rebind(job.source(), ParamTemplates.apply(job.source().connection().type(), sourceOptions, parameters)) : job.source(),
+                destination ? rebind(job.destination(),
+                        ParamTemplates.apply(job.destination().connection().type(), destinationOptions, parameters))
+                        : job.destination());
+    }
+
+    private static <O> SourceBinding<O> rebind(SourceBinding<O> binding, Map<String, Object> options) {
+        return SourceBinding.bind(binding.connector(), binding.connection(), options);
+    }
+
+    private static <O> DestinationBinding<O> rebind(DestinationBinding<O> binding, Map<String, Object> options) {
+        return DestinationBinding.bind(binding.connector(), binding.connection(), options);
     }
 
     /** Pipeline jobs support dry runs, resuming, and (if incremental) a watermark override. */

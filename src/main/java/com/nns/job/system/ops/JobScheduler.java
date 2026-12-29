@@ -24,6 +24,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.function.Predicate;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -150,8 +151,22 @@ public class JobScheduler {
 
     /** {@link #catchUp()} on one node at a time. */
     void catchUpOnce() {
+        catchUpOnce(jobName -> true);
+    }
+
+    /**
+     * A job, or with {@code jobName} null every job, was resumed: those that catch up run the
+     * latest slot they missed while paused.
+     */
+    public void resumed(String jobName) {
+        if (properties.scheduling().enabled()) {
+            catchUpOnce(jobName == null ? name -> true : jobName::equals);
+        }
+    }
+
+    private void catchUpOnce(Predicate<String> which) {
         try {
-            locks.runExclusively("schedule-catch-up", Duration.ofMinutes(10), Duration.ZERO, this::catchUp);
+            locks.runExclusively("schedule-catch-up", Duration.ofMinutes(10), Duration.ZERO, () -> catchUp(which));
         } catch (RuntimeException ex) {
             log.error("Catching up missed schedule slots failed", ex);
         }
@@ -166,12 +181,16 @@ public class JobScheduler {
      * @return the names of the jobs started
      */
     List<String> catchUp() {
+        return catchUp(jobName -> true);
+    }
+
+    List<String> catchUp(Predicate<String> which) {
         Instant now = clock.instant();
         String environment = properties.environment();
         List<String> started = new ArrayList<>();
         for (JobFactory job : scheduledJobs()) {
             JobSchedule schedule = job.schedule();
-            if (!schedule.catchUp() || !schedule.enabledIn(environment) || !job.enabled()) {
+            if (!which.test(job.jobName()) || !schedule.catchUp() || !schedule.enabledIn(environment) || !job.enabled()) {
                 continue;
             }
             Instant slot = schedule.latestSlot(now);

@@ -1,6 +1,8 @@
 package com.nns.job.system.ops;
 
+import com.nns.job.system.core.ChainTarget;
 import com.nns.job.system.core.JobFactory;
+import com.nns.job.system.core.RunParameters;
 import com.nns.job.system.core.JobRunner;
 import com.nns.job.system.core.RunListener;
 import com.nns.job.system.core.RunOrigin;
@@ -11,6 +13,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * Starts the jobs a run's job names in {@code onSuccess}, {@code onPartial} or {@code onFailure}
@@ -34,10 +37,16 @@ public class ChainReactions implements RunListener {
         if (run.isDryRun() || run.getReplayOfId() != null) {
             return;
         }
-        List<String> targets = job.runPolicy().chainedOn(run.getStatus());
-        for (String target : targets) {
-            log.info("Run {} of job '{}' ended {}: starting job '{}'", run.getId(), job.jobName(), run.getStatus(), target);
-            runner.getObject().startAutomatically(target, RunTrigger.CHAIN, RunOrigin.chainedFrom(run.getId()), true);
+        List<ChainTarget> targets = job.runPolicy().chainedOn(run.getStatus());
+        if (targets.isEmpty()) {
+            return;
+        }
+        Map<String, Object> runParameters = RunParameters.read(run.getParameters());
+        for (ChainTarget target : targets) {
+            log.info("Run {} of job '{}' ended {}: starting job '{}'", run.getId(), job.jobName(), run.getStatus(),
+                    target.job());
+            runner.getObject().startAutomatically(target.job(), RunTrigger.CHAIN, RunOrigin.chainedFrom(run.getId()),
+                    target.parametersFor(runParameters), true);
         }
     }
 }

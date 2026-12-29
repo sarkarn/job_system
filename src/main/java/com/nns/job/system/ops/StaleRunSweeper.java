@@ -84,6 +84,10 @@ public class StaleRunSweeper {
             }
             JobRunner jobRunner = runner.getIfAvailable();
             if (jobRunner != null) {
+                int placed = runs.fillGroupPlaces(jobRunner.groupCaps()).size();
+                if (placed > 0) {
+                    log.info("Gave {} free group place(s) to queued runs", placed);
+                }
                 for (Long queued : runs.queuedClaimHolders()) {
                     log.info("Starting queued run {}, which holds its job but had not started", queued);
                     jobRunner.startQueued(queued);

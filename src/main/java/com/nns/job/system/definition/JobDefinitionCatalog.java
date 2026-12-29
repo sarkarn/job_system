@@ -134,7 +134,7 @@ public class JobDefinitionCatalog implements JobCatalog {
             String where = job.file() + " (job '" + job.definition().jobName() + "')";
             try {
                 TaskFactory tasks = bean(taskFactories, job.definition().factory(), "factory", "TaskFactory");
-                built.add(new JavaJobFactory(job.definition(), tasks));
+                built.add(new JavaJobFactory(job.definition(), tasks, group(loaded, job.definition().group())));
             } catch (IllegalArgumentException ex) {
                 problems.add(where + ": " + ex.getMessage());
             }
@@ -145,12 +145,17 @@ public class JobDefinitionCatalog implements JobCatalog {
                 RecordHook hook = bean(hooks, job.definition().transform().hook(), "transform.hook", "RecordHook");
                 GenericHandler handler = bean(handlers, job.definition().handler(), "handler", "GenericHandler");
                 RecordTransformer transformer = new RecordTransformer(job.definition().transform(), hook);
-                built.add(new PipelineJobFactory(job, transformer, handler != null ? handler : DEFAULT_HANDLER, services));
+                built.add(new PipelineJobFactory(job, transformer, handler != null ? handler : DEFAULT_HANDLER, services,
+                        group(loaded, job.definition().group())));
             } catch (IllegalArgumentException ex) {
                 problems.add(where + ": " + ex.getMessage());
             }
         }
         return built;
+    }
+
+    private static com.nns.job.system.core.JobGroup group(DefinitionLoader.Loaded loaded, String name) {
+        return name == null ? null : loaded.groups().get(name);
     }
 
     @Override

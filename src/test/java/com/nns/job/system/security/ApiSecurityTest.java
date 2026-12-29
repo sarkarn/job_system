@@ -1,6 +1,9 @@
 package com.nns.job.system.security;
 
+import com.jayway.jsonpath.JsonPath;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.ActiveProfiles;
@@ -9,6 +12,9 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -60,5 +66,73 @@ class ApiSecurityTest {
         assertThat(send("GET", "/actuator/health", null).statusCode()).isEqualTo(200);
         assertThat(send("GET", "/actuator/metrics", null).statusCode()).isEqualTo(401);
         assertThat(send("GET", "/nothing-here", null).statusCode()).isEqualTo(401);
+    }
+
+    @Autowired
+    MeterRegistry meters;
+
+    private List<Map<String, Object>> audit(String query) throws Exception {
+        HttpResponse<String> response = send("GET", "/api/audit" + query, "test-api-key");
+        assertThat(response.statusCode()).isEqualTo(200);
+        return JsonPath.read(response.body(), "$");
+    }
+
+    @Test
+    void aReadKey_mayOnlyRead_andItsRefusalsAreAudited() throws Exception {
+        assertThat(send("GET", "/api/jobs", "test-read-key").statusCode()).isEqualTo(200);
+
+        HttpResponse<String> refused = send("POST", "/api/jobs/TestJob/runs", "test-read-key");
+        assertThat(refused.statusCode()).isEqualTo(403);
+        assertThat(refused.headers().firstValue("Content-Type")).hasValueSatisfying(
+                type -> assertThat(type).startsWith("application/problem+json"));
+        assertThat(refused.body()).contains("The key 'reporting' may not POST /api/jobs/TestJob/runs");
+        assertThat(send("GET", "/api/audit", "test-read-key").statusCode()).isEqualTo(403);
+
+        assertThat(audit("?since=2999-01-01T00:00:00Z")).isEmpty();
+        assertThat(audit("?jobName=TestJob")).anySatisfy(entry -> assertThat(entry)
+                .containsEntry("actor", "reporting")
+                .containsEntry("action", "POST /api/jobs/{jobName}/runs")
+                .containsEntry("jobName", "TestJob")
+                .containsEntry("outcome", 403)
+                .hasEntrySatisfying("details", details -> assertThat((String) details).contains("its role does not allow it")));
+    }
+
+    @Test
+    void anOperateKey_startsRuns_asItsName_butMayNotReload() throws Exception {
+        HttpResponse<String> started = send("POST", "/api/jobs/TestJob/runs", "test-operate-key");
+        assertThat(started.statusCode()).isEqualTo(202);
+        int runId = JsonPath.read(started.body(), "$.runId");
+
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        String run;
+        do {
+            run = send("GET", "/api/runs/" + runId, "test-read-key").body();
+        } while ("RUNNING".equals(JsonPath.read(run, "$.status")) && System.nanoTime() < deadline);
+        assertThat((String) JsonPath.read(run, "$.startedBy")).isEqualTo("ops-team");
+
+        assertThat(send("POST", "/api/definitions/reload", "test-operate-key").statusCode()).isEqualTo(403);
+        assertThat(send("POST", "/api/definitions/reload", "test-api-key").statusCode()).isEqualTo(200);
+
+        List<Map<String, Object>> entries = audit("?limit=20");
+        assertThat(entries).anySatisfy(entry -> assertThat(entry)
+                .containsEntry("actor", "ops-team").containsEntry("action", "POST /api/jobs/{jobName}/runs")
+                .containsEntry("runId", runId).containsEntry("outcome", 202));
+        assertThat(entries).anySatisfy(entry -> assertThat(entry)
+                .containsEntry("actor", "ops-team").containsEntry("action", "POST /api/definitions/reload")
+                .containsEntry("outcome", 403));
+        assertThat(entries).anySatisfy(entry -> assertThat(entry)
+                .containsEntry("actor", "key-1").containsEntry("action", "POST /api/definitions/reload")
+                .containsEntry("outcome", 200));
+    }
+
+    @Test
+    void requestsWithoutAValidKey_areCounted_notAudited() throws Exception {
+        double before = meters.counter("job.api.unauthorized").count();
+        int entries = audit("?limit=1000").size();
+
+        assertThat(send("POST", "/api/jobs/TestJob/runs", "not-a-key").statusCode()).isEqualTo(401);
+
+        assertThat(meters.counter("job.api.unauthorized").count()).isEqualTo(before + 1);
+        assertThat(audit("?limit=1000")).hasSize(entries);
     }
 }

@@ -1,0 +1,17 @@
+{
+  "jobs": [
+    {"jobName": "FinanceA", "factory": "blockingJob", "group": "finance"},
+    {"jobName": "FinanceB", "factory": "quickJob", "group": "finance", "onOverlap": "queue"},
+    {"jobName": "FinanceC", "factory": "quickJob", "group": "finance"},
+    {"jobName": "OffJob", "factory": "quickJob", "group": "off"},
+    {"jobName": "Worker", "factory": "blockingJob"},
+    {"jobName": "ParamJob", "factory": "paramJob",
+     "parameters": {"region": {"type": "string", "allowed": ["EU", "US"], "default": "EU"},
+                    "asOf": {"type": "date", "required": true}}},
+    {"jobName": "Upstream", "factory": "quickJob",
+     "parameters": {"region": {"type": "string", "default": "EU"}},
+     "onSuccess": [{"job": "ParamJob", "parameters": {"region": "{{param.region}}", "asOf": "2026-01-31"}}]},
+    {"jobName": "Pausable", "factory": "quickJob"},
+    {"jobName": "ChainToPausable", "factory": "quickJob", "onSuccess": ["Pausable"]}
+  ]
+}

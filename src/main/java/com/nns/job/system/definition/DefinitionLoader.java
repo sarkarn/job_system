@@ -5,6 +5,9 @@ import com.nns.job.system.connector.DestinationBinding;
 import com.nns.job.system.connector.DestinationConnector;
 import com.nns.job.system.connector.SourceBinding;
 import com.nns.job.system.connector.SourceConnector;
+import com.nns.job.system.core.ChainTarget;
+import com.nns.job.system.core.JobGroup;
+import com.nns.job.system.core.JobParameters;
 import com.nns.job.system.core.RunPolicy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.env.PropertyResolver;
@@ -24,8 +27,10 @@ import java.util.*;
  *   connections.json            name → {type, description, config, circuitBreaker}
  *   templates.json              name → a partial job (optional)
  *   job_types.json              TYPE → {source, destination, defaultTemplate, description} (optional)
+ *   groups.json                 name → {description, enabled, maxConcurrent, notification} (optional)
  *   jobs/*.json                 one job per file, or {"jobs": [...]}
- *   environments/&lt;env&gt;.json    {"connections": {name: overrides}, "jobs": {jobName: overrides}} (optional)
+ *   environments/&lt;env&gt;.json    {"connections": {name: overrides}, "groups": {name: overrides},
+ *                               "jobs": {jobName: overrides}} (optional)
  * </pre>
  *
  * A job with a {@code factory} is written in Java: the factory names the TaskFactory bean that
@@ -70,8 +75,12 @@ public class DefinitionLoader {
     public record JavaJob(JavaJobDefinition definition, String file) {
     }
 
-    /** Every job defined: pipeline jobs and Java jobs. */
-    public record Loaded(List<ResolvedJob> pipelineJobs, List<JavaJob> javaJobs) {
+    /** Every job defined: pipeline jobs and Java jobs, and the groups they may belong to. */
+    public record Loaded(List<ResolvedJob> pipelineJobs, List<JavaJob> javaJobs, Map<String, JobGroup> groups) {
+
+        public Loaded(List<ResolvedJob> pipelineJobs, List<JavaJob> javaJobs) {
+            this(pipelineJobs, javaJobs, Map.of());
+        }
     }
 
     private static final JsonMapper JSON = JsonMapper.builder()
@@ -84,10 +93,11 @@ public class DefinitionLoader {
 
         Map<String, Object> envFile = readMap(envFileName, problems);
         Set<String> unknownEnvKeys = new TreeSet<>(envFile.keySet());
-        unknownEnvKeys.removeAll(Set.of("connections", "jobs"));
+        unknownEnvKeys.removeAll(Set.of("connections", "groups", "jobs"));
         if (!unknownEnvKeys.isEmpty()) {
-            problems.add(envFileName, "unknown top-level keys " + unknownEnvKeys + " (allowed: connections, jobs)");
+            problems.add(envFileName, "unknown top-level keys " + unknownEnvKeys + " (allowed: connections, groups, jobs)");
         }
+        Map<String, JobGroup> groups = loadGroups(section(envFile, "groups"), problems);
 
         Map<String, ConnectionDefinition> connections = loadConnections(section(envFile, "connections"), problems);
         Map<String, Object> templates = readMap("templates.json", problems);
@@ -108,10 +118,19 @@ public class DefinitionLoader {
                 }
                 try {
                     Map<String, Object> envOverride = asMap(envJobs.get(name));
+                    String group;
                     if (raw.containsKey("factory")) {
-                        javaJobs.add(new JavaJob(javaJob(raw, envOverride), file));
+                        JavaJobDefinition definition = javaJob(raw, envOverride);
+                        group = definition.group();
+                        javaJobs.add(new JavaJob(definition, file));
                     } else {
-                        jobs.add(resolve(raw, file, envOverride, templates, jobTypes, connections));
+                        ResolvedJob job = resolve(raw, file, envOverride, templates, jobTypes, connections);
+                        group = job.definition().group();
+                        jobs.add(job);
+                    }
+                    if (group != null && !groups.containsKey(group)) {
+                        problems.add(where, "group: unknown group '" + group + "' (groups.json defines "
+                                + new TreeSet<>(groups.keySet()) + ")");
                     }
                 } catch (IllegalArgumentException ex) {
                     problems.add(where, ex.getMessage());
@@ -129,7 +148,30 @@ public class DefinitionLoader {
         problems.throwIfAny();
         log.info("Loaded {} pipeline and {} Java job definition(s) from {} for environment '{}'", jobs.size(),
                 javaJobs.size(), location, environment);
-        return new Loaded(jobs, javaJobs);
+        return new Loaded(jobs, javaJobs, groups);
+    }
+
+    /** groups.json, with the environment's overrides. */
+    private Map<String, JobGroup> loadGroups(Map<String, Object> envOverrides, Problems problems) {
+        Map<String, Object> raw = readMap("groups.json", problems);
+        for (String name : envOverrides.keySet()) {
+            if (!raw.containsKey(name)) {
+                problems.add("environments/" + environment + ".json", "overrides unknown group '" + name + "'");
+            }
+        }
+        Map<String, JobGroup> groups = new TreeMap<>();
+        raw.forEach((name, value) -> {
+            try {
+                if (!(value instanceof Map)) {
+                    throw new IllegalArgumentException("must be a JSON object");
+                }
+                Map<String, Object> merged = resolvePlaceholders(DeepMerge.merge(asMap(value), asMap(envOverrides.get(name))), "");
+                groups.put(name, ConfigMapper.convert(merged, GroupDefinition.class).toGroup(name));
+            } catch (IllegalArgumentException ex) {
+                problems.add("groups.json (group '" + name + "')", ex.getMessage());
+            }
+        });
+        return groups;
     }
 
     /** The jobs of one file: the file itself, or each entry of its {@code jobs} list. */
@@ -174,20 +216,24 @@ public class DefinitionLoader {
     private static void checkChains(List<ResolvedJob> jobs, List<JavaJob> javaJobs, Set<String> names,
                                     Problems problems) {
         Map<String, RunPolicy> policies = new TreeMap<>();
+        Map<String, JobParameters> parameters = new HashMap<>();
         Map<String, String> files = new HashMap<>();
         for (ResolvedJob job : jobs) {
             policies.put(job.jobName(), job.definition().runPolicy());
+            parameters.put(job.jobName(), job.definition().jobParameters());
             files.put(job.jobName(), job.file());
         }
         for (JavaJob job : javaJobs) {
             policies.put(job.definition().jobName(), job.definition().runPolicy());
+            parameters.put(job.definition().jobName(), job.definition().jobParameters());
             files.put(job.definition().jobName(), job.file());
         }
         policies.forEach((name, policy) -> {
             String where = files.get(name) + " (job '" + name + "')";
-            checkTargets(where, "onSuccess", policy.onSuccess(), names, problems);
-            checkTargets(where, "onPartial", policy.onPartial(), names, problems);
-            checkTargets(where, "onFailure", policy.onFailure(), names, problems);
+            JobParameters own = parameters.get(name);
+            checkTargets(where, "onSuccess", policy.onSuccess(), names, own, parameters, problems);
+            checkTargets(where, "onPartial", policy.onPartial(), names, own, parameters, problems);
+            checkTargets(where, "onFailure", policy.onFailure(), names, own, parameters, problems);
         });
 
         Set<List<String>> cycles = new LinkedHashSet<>();
@@ -203,11 +249,33 @@ public class DefinitionLoader {
         }
     }
 
-    private static void checkTargets(String where, String field, List<String> targets, Set<String> names,
-                                     Problems problems) {
-        for (String target : targets) {
-            if (!names.contains(target)) {
-                problems.add(where, field + ": unknown job '" + target + "'");
+    /**
+     * Each target exists, is given every parameter it requires and none it does not declare, and
+     * takes {@code {{param.x}}} only from parameters this job declares.
+     */
+    private static void checkTargets(String where, String field, List<ChainTarget> targets, Set<String> names,
+                                     JobParameters own, Map<String, JobParameters> parameters, Problems problems) {
+        for (ChainTarget target : targets) {
+            if (!names.contains(target.job())) {
+                problems.add(where, field + ": unknown job '" + target.job() + "'");
+                continue;
+            }
+            JobParameters declared = parameters.getOrDefault(target.job(), JobParameters.NONE);
+            Set<String> missing = new TreeSet<>(declared.required());
+            missing.removeAll(target.parameters().keySet());
+            if (!missing.isEmpty()) {
+                problems.add(where, field + ": job '" + target.job() + "' requires parameter(s) " + missing);
+            }
+            Set<String> unknown = new TreeSet<>(target.parameters().keySet());
+            unknown.removeAll(declared.declared().keySet());
+            if (!unknown.isEmpty()) {
+                problems.add(where, field + ": job '" + target.job() + "' takes no parameter(s) " + unknown);
+            }
+            Set<String> undeclared = new TreeSet<>(target.referencedParameters());
+            undeclared.removeAll(own.declared().keySet());
+            if (!undeclared.isEmpty()) {
+                problems.add(where, field + ": job '" + target.job() + "' is passed {{param.x}} of parameter(s) "
+                        + undeclared + " that this job does not declare");
             }
         }
     }
@@ -266,6 +334,9 @@ public class DefinitionLoader {
             jobType = jobType(Map.of(), source, destination, jobTypes);
         }
 
+        Set<String> declared = definition.jobParameters().declared().keySet();
+        ParamTemplates.check("source", source.type(), definition.source().options(), declared);
+        ParamTemplates.check("destination", destination.type(), definition.destination().options(), declared);
         SourceBinding<?> sourceBinding;
         DestinationBinding<?> destinationBinding;
         try {

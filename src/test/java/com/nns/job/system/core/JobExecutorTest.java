@@ -19,6 +19,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -610,7 +611,8 @@ class JobExecutorTest {
         final java.util.Map<String, Long> claims = new java.util.concurrent.ConcurrentHashMap<>();
 
         @Override
-        public synchronized boolean startRun(JobInstance run, int queueCapacity, java.util.function.LongConsumer onCreated) {
+        public synchronized boolean startRun(JobInstance run, int queueCapacity, int groupCap,
+                                             java.util.function.LongConsumer onCreated) {
             Long holder = claims.get(run.getJobName());
             if (holder != null) {
                 throw new com.nns.job.system.core.error.JobAlreadyRunningException(run.getJobName(), holder);
@@ -714,6 +716,16 @@ class JobExecutorTest {
 
         @Override
         public int releaseOrphanClaims() {
+            return 0;
+        }
+
+        @Override
+        public List<Long> fillGroupPlaces(Map<String, Integer> caps) {
+            return List.of();
+        }
+
+        @Override
+        public int runningInGroup(String group) {
             return 0;
         }
 

@@ -1,10 +1,14 @@
 package com.nns.job.system.definition;
 
+import com.nns.job.system.core.ChainTarget;
+import com.nns.job.system.core.JobParameters;
 import com.nns.job.system.core.JobSchedule;
+import com.nns.job.system.core.ParameterDefinition;
 import com.nns.job.system.core.NotificationSettings;
 import com.nns.job.system.core.RunPolicy;
 
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -18,7 +22,10 @@ import java.util.regex.Pattern;
  * @param handler     name of a GenericHandler bean that replaces the default extract/transform/load
  * @param schedule     optional; when the job runs by itself, and in which environments
  * @param notification optional; who is told about the job's runs
- * @param timeoutMinutes optional; see {@link RunPolicy}, as are onOverlap, queueLimit, onSuccess, onPartial and onFailure
+ * @param timeoutMinutes optional; see {@link RunPolicy}, as are onOverlap, queueLimit, onSuccess, onPartial and onFailure.
+ *                     A chain entry is a job name or {"job": ..., "parameters": {...}}; see {@link ChainTarget}
+ * @param group        optional; the job's group in groups.json
+ * @param parameters   optional; what a run can be told, see {@link ParameterDefinition}
  */
 public record JobDefinition(String jobName, String description, Boolean enabled, String jobType,
                             List<String> templates, EndpointDefinition source, EndpointDefinition destination,
@@ -26,7 +33,8 @@ public record JobDefinition(String jobName, String description, Boolean enabled,
                             Tracking tracking, Performance performance, String handler,
                             JobSchedule schedule, NotificationSettings notification,
                             Integer timeoutMinutes, String onOverlap, Integer queueLimit,
-                            List<String> onSuccess, List<String> onPartial, List<String> onFailure) {
+                            List<Object> onSuccess, List<Object> onPartial, List<Object> onFailure,
+                            String group, Map<String, Object> parameters) {
 
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_-]{1,100}");
 
@@ -38,6 +46,22 @@ public record JobDefinition(String jobName, String description, Boolean enabled,
         this(jobName, description, enabled, jobType, templates, source, destination, transform, incremental,
                 errorHandling, tracking, performance, handler, schedule, notification,
                 null, null, null, null, null, null);
+    }
+
+    public JobDefinition(String jobName, String description, Boolean enabled, String jobType,
+                         List<String> templates, EndpointDefinition source, EndpointDefinition destination,
+                         TransformDefinition transform, Incremental incremental, ErrorHandling errorHandling,
+                         Tracking tracking, Performance performance, String handler,
+                         JobSchedule schedule, NotificationSettings notification,
+                         Integer timeoutMinutes, String onOverlap, Integer queueLimit,
+                         List<Object> onSuccess, List<Object> onPartial, List<Object> onFailure) {
+        this(jobName, description, enabled, jobType, templates, source, destination, transform, incremental,
+                errorHandling, tracking, performance, handler, schedule, notification,
+                timeoutMinutes, onOverlap, queueLimit, onSuccess, onPartial, onFailure, null, null);
+    }
+
+    public JobParameters jobParameters() {
+        return RunFields.parameters(parameters);
     }
 
     public RunPolicy runPolicy() {
@@ -59,6 +83,7 @@ public record JobDefinition(String jobName, String description, Boolean enabled,
         errorHandling = errorHandling == null ? ErrorHandling.defaults() : errorHandling;
         tracking = tracking == null ? Tracking.defaults() : tracking;
         RunPolicy.of(timeoutMinutes, onOverlap, queueLimit, onSuccess, onPartial, onFailure);
+        RunFields.check(schedule, RunFields.parameters(parameters));
     }
 
     static void checkName(String jobName) {

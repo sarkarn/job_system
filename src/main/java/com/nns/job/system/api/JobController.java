@@ -10,6 +10,7 @@ import com.nns.job.system.core.error.JobNotFoundException;
 import com.nns.job.system.db.entity.JobInstance;
 import com.nns.job.system.definition.JobDefinitionCatalog;
 import com.nns.job.system.service.JobInstanceService;
+import com.nns.job.system.service.PauseService;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -28,10 +29,13 @@ import java.util.Map;
 @RestController
 public class JobController {
 
-    /** A job in GET /api/jobs. {@code queuedRuns} is left out when none are queued. */
+    /**
+     * A job in GET /api/jobs. {@code queuedRuns} is left out when none are queued, {@code paused}
+     * when neither the job nor the scheduler is paused.
+     */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record JobSummary(String jobName, String jobType, String description, boolean enabled, JobSchedule schedule,
-                             Long runningRunId, Integer queuedRuns, RunSummary lastRun) {
+    public record JobSummary(String jobName, String jobType, String description, String group, boolean enabled,
+                             JobSchedule schedule, PauseService.Pause paused, Long runningRunId, Integer queuedRuns, RunSummary lastRun) {
     }
 
     /**
@@ -39,8 +43,8 @@ public class JobController {
      * references are shown as written, other credentials (webhook headers among them) are masked.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record JobDetails(String jobName, String jobType, String description, boolean enabled, JobSchedule schedule,
-                             Map<String, Object> notification, Long runningRunId, Integer queuedRuns,
+    public record JobDetails(String jobName, String jobType, String description, String group, boolean enabled,
+                             JobSchedule schedule, PauseService.Pause paused, Map<String, Object> notification, Long runningRunId, Integer queuedRuns,
                              RunSummary lastRun, Map<String, Object> definition) {
     }
 
@@ -64,19 +68,27 @@ public class JobController {
     private final JobRunner jobRunner;
     private final JobInstanceService runs;
     private final JobDefinitionCatalog catalog;
+    private final PauseService pauses;
 
-    public JobController(JobRunner jobRunner, JobInstanceService runs, JobDefinitionCatalog catalog) {
+    public JobController(JobRunner jobRunner, JobInstanceService runs, JobDefinitionCatalog catalog,
+                         PauseService pauses) {
         this.jobRunner = jobRunner;
         this.runs = runs;
         this.catalog = catalog;
+        this.pauses = pauses;
     }
 
+    /** Every job, or with {@code group} the jobs of one group. */
     @GetMapping("/api/jobs")
-    public List<JobSummary> jobs() {
+    public List<JobSummary> jobs(@RequestParam(required = false) String group) {
+        PauseService.Pause scheduler = pauses.schedulerPause().orElse(null);
+        Map<String, PauseService.Pause> jobPauses = pauses.jobPauses();
         return jobRunner.jobFactories().stream()
+                .filter(factory -> group == null || factory.group() != null && group.equals(factory.group().name()))
                 .sorted(Comparator.comparing(JobFactory::jobName))
                 .map(factory -> new JobSummary(factory.jobName(), factory.jobType(), factory.description(),
-                        factory.enabled(), factory.schedule(), runs.runningRunId(factory.jobName()).orElse(null),
+                        groupName(factory), factory.enabled(), factory.schedule(),
+                        scheduler != null ? scheduler : jobPauses.get(factory.jobName()), runs.runningRunId(factory.jobName()).orElse(null),
                         queued(factory.jobName()), lastRun(factory.jobName())))
                 .toList();
     }
@@ -84,8 +96,9 @@ public class JobController {
     @GetMapping("/api/jobs/{jobName}")
     public JobDetails job(@PathVariable String jobName) {
         JobFactory factory = factory(jobName);
-        return new JobDetails(jobName, factory.jobType(), factory.description(), factory.enabled(), factory.schedule(),
-                DefinitionMasker.maskObject(factory.notification()), runs.runningRunId(jobName).orElse(null),
+        return new JobDetails(jobName, factory.jobType(), factory.description(), groupName(factory), factory.enabled(),
+                factory.schedule(),
+                pauses.pauseOf(jobName).orElse(null), DefinitionMasker.maskObject(factory.notification()), runs.runningRunId(jobName).orElse(null),
                 queued(jobName), lastRun(jobName), factory.describe());
     }
 
@@ -98,6 +111,10 @@ public class JobController {
         Instant lastSucceeded = runs.lastRunWithStatus(jobName, RunStatus.SUCCEEDED)
                 .map(JobInstance::getEndTime).orElse(null);
         return JobStatistics.of(jobName, finished, lastSucceeded);
+    }
+
+    private static String groupName(JobFactory factory) {
+        return factory.group() == null ? null : factory.group().name();
     }
 
     private Integer queued(String jobName) {

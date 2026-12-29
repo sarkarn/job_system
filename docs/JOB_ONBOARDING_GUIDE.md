@@ -679,7 +679,28 @@ The job file can also control how its runs behave:
 
 - **`timeoutMinutes`.** A run that takes longer is cancelled. Without it, the global limit `job-system.runs.max-duration` (6h) applies.
 - **`onOverlap`.** `skip` (the default) refuses a start while the job runs. `queue` saves it as a `QUEUED` run that starts when the current run ends; `queueLimit` (default 1) caps how many wait. Dry runs, resumes and replays are never queued.
-- **`onSuccess`, `onPartial`, `onFailure`.** Jobs to start when a run ends `SUCCEEDED`, `PARTIAL` or `FAILED`. Use them instead of guessing a later cron time for a job that depends on this one. Names must be loaded jobs, and chains may not loop.
+- **`onSuccess`, `onPartial`, `onFailure`.** Jobs to start when a run ends `SUCCEEDED`, `PARTIAL` or `FAILED`. Use them instead of guessing a later cron time for a job that depends on this one. Names must be loaded jobs, and chains may not loop. An entry can pass parameters: `{"job": "CustomerReport", "parameters": {"region": "{{param.region}}"}}`.
+
+### Parameters
+
+If the job should be told what to work on at each run, declare its parameters:
+
+```json
+"parameters": {"region": {"type": "string", "allowed": ["EU", "US"], "default": "EU"},
+               "asOf":   {"type": "date", "required": true}}
+```
+
+- Each parameter is `"required": true` or has a `default`. Types: `string`, `int`, `decimal`, `bool`, `date`, `timestamp`.
+- Callers pass them in the start request: `{"parameters": {"asOf": "2026-01-31"}}`. Wrong or missing values answer 400.
+- A pipeline job uses `{{param.region}}` in a REST `path`, `params`, `headers` or `body`, or a file `path`. In a REST `path` the value is encoded, so `a/b` stays one segment. In a file `path` a value with `/`, `\`, `..` or `* ? [ ] { }` fails the run: use `allowed` to list the values you expect. A Java job reads `run.parameters()` in `createTasks(RunContext run)`.
+- A job with a required parameter can't have a schedule: scheduled runs use the defaults.
+- Parameters are stored on the run and shown by the API. Never use them for secrets.
+
+### Groups and pausing
+
+- **`group`.** Put related jobs in a group from `groups.json`, such as `"group": "finance"`. A group can switch all its jobs off, give them a shared notification, and cap how many run at once with `maxConcurrent`.
+- **Pausing.** During maintenance, `POST /api/jobs/{jobName}/pause` with `{"reason": "..."}` stops the schedule, catch-up and chains from starting the job; `POST /api/jobs/{jobName}/resume` turns it back on. You don't need to change the file or reload.
+- **Following a run.** `GET /api/runs/{id}` shows `progress`; `GET /api/runs/{id}/log?after=0` shows the run's log lines. In a Java task, call `progress(fraction, "message")` and log with SLF4J. Never log record values.
 
 ---
 
@@ -721,6 +742,9 @@ To check an existing job's definition files before a restart, call `GET /api/job
 - [ ] The schedule's `enabledEnvironments` lists the environments where it should run, and the cron time is right for its `timeZone` (UTC if not set).
 - [ ] `timeoutMinutes` is set if a normal run is much shorter than 6 hours.
 - [ ] Notifications go to a team mailbox or channel, not to one person. Webhook tokens are secret references.
+- [ ] Parameters carry no secrets, and their `allowed` lists are set where only some values make sense.
+- [ ] The job is in the right `group`, if the team uses groups.
+- [ ] The callers' API keys have the role they need: `OPERATE` to start runs, `READ` to watch them.
 - [ ] Java jobs: tasks are safe to repeat, respect interruption and throw the right exception classes.
 
 ---
@@ -736,6 +760,12 @@ To check an existing job's definition files before a restart, call `GET /api/job
 | `handler: no GenericHandler bean named 'x'` | The bean's name differs from `handler`, or the class doesn't extend `GenericHandler`. |
 | `404` when starting a job | The job isn't loaded. Check `jobName` (case matters), that the file is under `jobs/`, and which definitions location is in use. |
 | `409 ... is disabled` | `"enabled": false` in the job file or in the environment's override file. |
+| `409 ... its group 'x' is switched off` | The group has `"enabled": false` in `groups.json` or the environment's file. |
+| `409 ... its group 'x' already runs N job(s)` | The group is at its `maxConcurrent`. Wait, raise it, or set `"onOverlap": "queue"` on the job. |
+| `400 Parameter ...` | The start request's `parameters` are missing one, name an unknown one, or hold a wrong value. The message names the parameter. |
+| `403 ... its role does not allow it` | The API key's role is too low: `READ` can only read, `OPERATE` can't reload definitions or read the audit log. |
+| The schedule didn't run the job | The job or the whole scheduler is paused: see `paused` in `GET /api/jobs/{jobName}`. |
+| `{{param.x}} is not allowed here` | Parameters can't go into SQL options such as `table`, or into REST options other than `path`, `params`, `headers` and `body`. |
 | `409 ... already running (run N)` | Wait for run N, or cancel it with `POST /api/runs/N/cancel`. To wait in line instead, set `"onOverlap": "queue"`. |
 | `409 ... its queue is full (queueLimit N)` | N runs are already waiting. Cancel one, or raise `queueLimit`. |
 | A run stays `QUEUED` | It waits for the run holding the job; see `GET /api/jobs/{jobName}`. If that run ended and nothing started, the sweep starts it within `job-system.runs.sweep-interval`. |
@@ -785,10 +815,12 @@ To check an existing job's definition files before a restart, call `GET /api/job
 | `tracking.writeLogScope` | | `batch` | `none`, `batch` or `record` |
 | `tracking.logPayloads` | | `false` | Needed for replay |
 | `schedule` | | | `cron`, `timeZone` (`UTC`), `enabled`, `enabledEnvironments`, `catchUp` (`false`), `catchUpWindow` (`P1D`) |
-| `notification` | | | `on`, `to`, `subject`, `webhooks` (`url`, `on`, `headers`) |
+| `notification` | | group's | `on`, `to`, `subject`, `webhooks` (`url`, `on`, `headers`) |
+| `group` | | | A key in `groups.json` |
+| `parameters` | | | name → `type`, `required` or `default`, `allowed`, `description` |
 | `timeoutMinutes` | | `job-system.runs.max-duration` | At least 1 |
 | `onOverlap` | | `skip` | or `queue` |
 | `queueLimit` | | 1 | Only with `"onOverlap": "queue"` |
 | `onSuccess` / `onPartial` / `onFailure` | | `[]` | Job names to start after the run |
 
-A Java job's file takes `jobName`, `description`, `enabled`, `factory` (required), `schedule`, `notification`, `timeoutMinutes`, `onOverlap`, `queueLimit`, `onSuccess`, `onPartial` and `onFailure`.
+A Java job's file takes `jobName`, `description`, `enabled`, `factory` (required), `schedule`, `notification`, `timeoutMinutes`, `onOverlap`, `queueLimit`, `onSuccess`, `onPartial`, `onFailure`, `group` and `parameters`.

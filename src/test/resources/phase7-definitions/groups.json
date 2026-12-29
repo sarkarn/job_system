@@ -1,0 +1,4 @@
+{
+  "finance": {"description": "One finance job at a time", "maxConcurrent": 1},
+  "off": {"enabled": false}
+}

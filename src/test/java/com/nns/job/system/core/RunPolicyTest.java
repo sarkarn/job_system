@@ -34,9 +34,9 @@ class RunPolicyTest {
 
         assertThat(policy.timeout()).isEqualTo(Duration.ofMinutes(90));
         assertThat(policy.queueCapacity()).isEqualTo(3);
-        assertThat(policy.chainedOn(RunStatus.SUCCEEDED)).containsExactly("a");
-        assertThat(policy.chainedOn(RunStatus.PARTIAL)).containsExactly("b");
-        assertThat(policy.chainedOn(RunStatus.FAILED)).containsExactly("c", "a");
+        assertThat(policy.chainedOn(RunStatus.SUCCEEDED)).extracting(ChainTarget::job).containsExactly("a");
+        assertThat(policy.chainedOn(RunStatus.PARTIAL)).extracting(ChainTarget::job).containsExactly("b");
+        assertThat(policy.chainedOn(RunStatus.FAILED)).extracting(ChainTarget::job).containsExactly("c", "a");
         assertThat(policy.chainedOn(RunStatus.CANCELLED)).isEmpty();
         assertThat(policy.chainTargets()).containsExactly("a", "b", "c");
         assertThat(RunPolicy.of(null, "queue", null, null, null, null).queueCapacity()).isEqualTo(1);

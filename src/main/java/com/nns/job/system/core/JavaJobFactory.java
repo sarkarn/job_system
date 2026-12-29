@@ -15,10 +15,29 @@ public final class JavaJobFactory implements JobFactory {
 
     private final JavaJobDefinition definition;
     private final TaskFactory tasks;
+    private final JobGroup group;
+    private final JobParameters parameters;
 
     public JavaJobFactory(JavaJobDefinition definition, TaskFactory tasks) {
+        this(definition, tasks, null);
+    }
+
+    /** @param group the group the definition names; null for none */
+    public JavaJobFactory(JavaJobDefinition definition, TaskFactory tasks, JobGroup group) {
         this.definition = definition;
         this.tasks = tasks;
+        this.group = group;
+        this.parameters = definition.jobParameters();
+    }
+
+    @Override
+    public JobGroup group() {
+        return group;
+    }
+
+    @Override
+    public JobParameters parameters() {
+        return parameters;
     }
 
     @Override
@@ -38,7 +57,7 @@ public final class JavaJobFactory implements JobFactory {
 
     @Override
     public boolean enabled() {
-        return definition.enabled();
+        return definition.enabled() && (group == null || group.enabled());
     }
 
     @Override
@@ -48,7 +67,7 @@ public final class JavaJobFactory implements JobFactory {
 
     @Override
     public NotificationSettings notification() {
-        return definition.notification();
+        return definition.notification() != null || group == null ? definition.notification() : group.notification();
     }
 
     @Override
@@ -78,6 +97,8 @@ public final class JavaJobFactory implements JobFactory {
         putIfSet(shown, "onSuccess", definition.onSuccess());
         putIfSet(shown, "onPartial", definition.onPartial());
         putIfSet(shown, "onFailure", definition.onFailure());
+        putIfSet(shown, "group", definition.group());
+        putIfSet(shown, "parameters", definition.parameters());
         return shown;
     }
 

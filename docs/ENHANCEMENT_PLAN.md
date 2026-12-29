@@ -354,7 +354,15 @@ Built as planned, with these differences:
 
 ---
 
-### Phase 7: Parameters, visibility and access
+### Phase 7: Parameters, visibility and access (done)
+
+Built as planned, with these differences:
+- Named keys are `job-system.security.keys[n].name`, `.role` and `.key` (7.4): `api-keys` stays a plain list, so it cannot take objects. `GET /api/audit` needs an ADMIN key, since it names the other keys. Audit entries are kept for `job-system.retention.audit-keep` (365d), and the time column is `audited_at`.
+- `JOB_PAUSE` is keyed by `pause_key`, a jobName or `*` for the whole scheduler (7.5), since a key column cannot be null.
+- Runs record their group (`JOB_INSTANCE.group_name`), and a group's `JOB_GROUP_LOCK` row holds its `max_concurrent` (7.3). The row is written by the first claim in the group, not when definitions load. Each sweep brings the rows in line with the loaded definitions (a removed limit drops its row) and gives free group places to queued runs, which covers a changed limit and a node that stopped between ending a run and starting the next.
+- Runs with parameters queue like plain runs (6.2), since their parameters are stored on the run.
+- A parameter in a REST `path` is encoded as one path segment, and one in a file `path` may not hold a separator, `..` or a glob character (7.1), so a value cannot change where a job reads or writes.
+- Pages report progress themselves (`Page.progress`, `progressMessage`) rather than a total (7.2). A run log keeps an exception as its class only, without its message, which can quote data. Each application context keeps only its own runs' lines, and `job-system.run-log.enabled=false` keeps none.
 
 **Goal:** a run can be told what to work on, people can follow a run without server access, and the API knows who did what.
 
@@ -417,10 +425,10 @@ Planned for Phases 6 and 7:
 
 ```
 JOB_INSTANCE         + scheduled_for, triggered_by_run_id; status QUEUED           (Phase 6)
-                     + parameters (JSON), started_by                                (Phase 7)
+                     + parameters (JSON), started_by, group_name                    (Phase 7)
 JOB_TASK_INSTANCE    + progress, progress_message                                   (Phase 7)
 JOB_LOCK             + group_name                                                   (Phase 7)
-JOB_GROUP_LOCK       new: one row per group, locked to enforce maxConcurrent        (Phase 7)
+JOB_GROUP_LOCK       new: one row per capped group, with its max_concurrent         (Phase 7)
 JOB_RUN_LOG          new                                                            (Phase 7)
 JOB_AUDIT            new                                                            (Phase 7)
 JOB_PAUSE            new                                                            (Phase 7)

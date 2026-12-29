@@ -1,6 +1,7 @@
 package com.nns.job.system.service;
 
 import com.nns.job.system.core.RunStatus;
+import com.nns.job.system.core.error.GroupBusyException;
 import com.nns.job.system.core.error.JobAlreadyRunningException;
 import com.nns.job.system.db.entity.JobInstance;
 import com.nns.job.system.db.repository.JobInstanceRepository;
@@ -16,6 +17,7 @@ import java.time.OffsetDateTime;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -40,31 +42,41 @@ public class JobInstanceServiceImpl implements JobInstanceService {
 
     @Override
     @Transactional
-    public boolean startRun(JobInstance run, int queueCapacity, LongConsumer onCreated) {
+    public boolean startRun(JobInstance run, int queueCapacity, int groupCap, LongConsumer onCreated) {
         JobInstance saved = jobInstanceRepository.saveAndFlush(run);
         run.setId(saved.getId());
         String jobName = run.getJobName();
+        String group = run.getGroupName();
+        boolean capped = group != null && groupCap > 0;
         for (int tries = 0; tries < CLAIM_TRIES; tries++) {
+            boolean groupFull = false;
+            if (capped) {
+                // Locks the group's row: whoever counts the group's running jobs next waits for us.
+                lockGroup(group, groupCap);
+                groupFull = runningInGroup(group) >= groupCap;
+            }
             // Of two runs claiming at once, the second waits for the first and inserts nothing. ON CONFLICT
             // rather than a key violation, which would abort the transaction before we can say who holds it.
-            if (claim(jobName, saved.getId())) {
+            if (!groupFull && claim(jobName, saved.getId(), group)) {
                 jdbc.update("UPDATE job_instance SET heartbeat_at = CURRENT_TIMESTAMP WHERE id = ?", saved.getId());
                 onCreated.accept(saved.getId());
                 return true;
             }
-            if (queueCapacity <= 0) {
-                throw new JobAlreadyRunningException(jobName, runningRunId(jobName).orElse(null));
-            }
             // Lock the claim, so the run holding it cannot end (and hand the job on) while we queue.
             List<Long> holder = jdbc.queryForList("SELECT run_id FROM job_lock WHERE job_name = ? FOR UPDATE",
                     Long.class, jobName);
-            if (holder.isEmpty()) {
+            if (!groupFull && holder.isEmpty()) {
                 continue; // it ended meanwhile: try to claim again
+            }
+            if (queueCapacity <= 0) {
+                throw holder.isEmpty() ? new GroupBusyException(jobName, group, groupCap)
+                        : new JobAlreadyRunningException(jobName, holder.getFirst());
             }
             Integer queued = jdbc.queryForObject("SELECT COUNT(*) FROM job_instance WHERE job_name = ?"
                     + " AND status = 'QUEUED' AND id <> ?", Integer.class, jobName, saved.getId());
             if (queued != null && queued >= queueCapacity) {
-                throw new JobAlreadyRunningException(jobName, holder.getFirst(), queueCapacity);
+                throw holder.isEmpty() ? new GroupBusyException(jobName, group, groupCap, queueCapacity)
+                        : new JobAlreadyRunningException(jobName, holder.getFirst(), queueCapacity);
             }
             run.setStatus(RunStatus.QUEUED);
             run.setNodeId(null);
@@ -74,9 +86,71 @@ public class JobInstanceServiceImpl implements JobInstanceService {
         throw new IllegalStateException("Could not claim or queue job '" + jobName + "' after " + CLAIM_TRIES + " tries");
     }
 
-    private boolean claim(String jobName, Long runId) {
-        return jdbc.update("INSERT INTO job_lock (job_name, run_id, claimed_at) VALUES (?, ?, CURRENT_TIMESTAMP)"
-                + " ON CONFLICT DO NOTHING", jobName, runId) == 1;
+    /** Writes the group's limit to its row, creating it if need be, and locks the row. */
+    private int lockGroup(String group, int cap) {
+        if (jdbc.update("UPDATE job_group_lock SET max_concurrent = ? WHERE group_name = ?", cap, group) == 0) {
+            jdbc.update("INSERT INTO job_group_lock (group_name, max_concurrent) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                    group, cap);
+        }
+        return jdbc.queryForObject("SELECT max_concurrent FROM job_group_lock WHERE group_name = ? FOR UPDATE",
+                Integer.class, group);
+    }
+
+    @Override
+    public int runningInGroup(String group) {
+        Integer running = jdbc.queryForObject("SELECT COUNT(*) FROM job_lock WHERE group_name = ?", Integer.class, group);
+        return running == null ? 0 : running;
+    }
+
+    private boolean claim(String jobName, Long runId, String group) {
+        return jdbc.update("INSERT INTO job_lock (job_name, run_id, claimed_at, group_name)"
+                + " VALUES (?, ?, CURRENT_TIMESTAMP, ?) ON CONFLICT DO NOTHING", jobName, runId, group) == 1;
+    }
+
+    @Override
+    @Transactional
+    public List<Long> fillGroupPlaces(Map<String, Integer> caps) {
+        // A limit lowered or removed in the definitions is written here; the next claim would only do it for its own group.
+        for (String group : jdbc.queryForList("SELECT group_name FROM job_group_lock ORDER BY group_name FOR UPDATE",
+                String.class)) {
+            Integer cap = caps.get(group);
+            if (cap == null || cap <= 0) {
+                jdbc.update("DELETE FROM job_group_lock WHERE group_name = ?", group);
+            } else {
+                jdbc.update("UPDATE job_group_lock SET max_concurrent = ? WHERE group_name = ? AND max_concurrent <> ?",
+                        cap, group, cap);
+            }
+        }
+        List<Long> started = new ArrayList<>();
+        List<String> groups = jdbc.queryForList("SELECT DISTINCT group_name FROM job_instance"
+                + " WHERE status = 'QUEUED' AND group_name IS NOT NULL ORDER BY group_name", String.class);
+        for (String group : groups) {
+            List<Integer> cap = jdbc.queryForList("SELECT max_concurrent FROM job_group_lock WHERE group_name = ?"
+                    + " FOR UPDATE", Integer.class, group);
+            // Not capped (any more): a run that queued for a full group starts once its own job is free.
+            int limit = cap.isEmpty() ? Integer.MAX_VALUE : cap.getFirst();
+            while (runningInGroup(group) < limit) {
+                Optional<Long> next = nextForGroup(group);
+                if (next.isEmpty()) {
+                    break;
+                }
+                started.add(next.get());
+            }
+        }
+        return started;
+    }
+
+    /** Claims the oldest run queued for the group whose job is free. */
+    private Optional<Long> nextForGroup(String group) {
+        List<Map<String, Object>> next = jdbc.queryForList("SELECT ji.id, ji.job_name FROM job_instance ji"
+                + " WHERE ji.status = 'QUEUED' AND ji.group_name = ?"
+                + " AND NOT EXISTS (SELECT 1 FROM job_lock l WHERE l.job_name = ji.job_name) ORDER BY ji.id LIMIT 1", group);
+        if (next.isEmpty()) {
+            return Optional.empty();
+        }
+        Long id = ((Number) next.getFirst().get("id")).longValue();
+        claim((String) next.getFirst().get("job_name"), id, group);
+        return Optional.of(id);
     }
 
     @Override
@@ -260,16 +334,42 @@ public class JobInstanceServiceImpl implements JobInstanceService {
 
     @Override
     public Optional<Long> releaseJob(String jobName, Long runId) {
+        List<String> held = jdbc.queryForList("SELECT group_name FROM job_lock WHERE job_name = ? AND run_id = ?",
+                String.class, jobName, runId);
+        if (held.isEmpty()) {
+            return Optional.empty();
+        }
+        String group = held.getFirst();
+        // A capped group's row is locked before its claims change, as when a run claims.
+        List<Integer> cap = group == null ? List.of() : jdbc.queryForList(
+                "SELECT max_concurrent FROM job_group_lock WHERE group_name = ? FOR UPDATE", Integer.class, group);
         if (jdbc.update("DELETE FROM job_lock WHERE job_name = ? AND run_id = ?", jobName, runId) == 0) {
             return Optional.empty();
         }
-        // Starts that queued did so holding the claim's row lock, so none is missed between the delete and this.
-        List<Long> next = jdbc.queryForList("SELECT id FROM job_instance WHERE job_name = ? AND status = 'QUEUED'"
-                + " ORDER BY id LIMIT 1", Long.class, jobName);
+        // Starts that queued did so holding the claim's (or the group's) row lock, so none is missed here.
+        if (cap.isEmpty()) {
+            List<Map<String, Object>> next = jdbc.queryForList("SELECT id, group_name FROM job_instance"
+                    + " WHERE job_name = ? AND status = 'QUEUED' ORDER BY id LIMIT 1", jobName);
+            if (next.isEmpty()) {
+                return Optional.empty();
+            }
+            Long id = ((Number) next.getFirst().get("id")).longValue();
+            claim(jobName, id, (String) next.getFirst().get("group_name"));
+            return Optional.of(id);
+        }
+        if (runningInGroup(group) >= cap.getFirst()) {
+            return Optional.empty(); // its maxConcurrent was lowered: the group is still full
+        }
+        // The oldest run that may start now: of this job, or of another of the group's jobs that is free.
+        List<Map<String, Object>> next = jdbc.queryForList("SELECT ji.id, ji.job_name FROM job_instance ji"
+                + " WHERE ji.status = 'QUEUED' AND (ji.job_name = ? OR (ji.group_name = ?"
+                + " AND NOT EXISTS (SELECT 1 FROM job_lock l WHERE l.job_name = ji.job_name)))"
+                + " ORDER BY ji.id LIMIT 1", jobName, group);
         if (next.isEmpty()) {
             return Optional.empty();
         }
-        claim(jobName, next.getFirst());
-        return Optional.of(next.getFirst());
+        Long id = ((Number) next.getFirst().get("id")).longValue();
+        claim((String) next.getFirst().get("job_name"), id, group);
+        return Optional.of(id);
     }
 }

@@ -4,6 +4,7 @@ import com.nns.job.system.core.JobTaskResult;
 import com.nns.job.system.core.Task;
 
 
+@lombok.extern.slf4j.Slf4j
 public class TestTask extends Task {
 
     public TestTask() {
@@ -12,7 +13,7 @@ public class TestTask extends Task {
 
     @Override
     public JobTaskResult execute() {
-        System.out.println("Performing assigned Task");
+        log.info("Performing assigned Task");
         return new JobTaskResult();
     }
 }

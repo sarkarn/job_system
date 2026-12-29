@@ -72,7 +72,10 @@ public class RetentionCleaner {
             try {
                 // One node cleans up; the lock outlives the work a little, so a node a few seconds behind skips it.
                 locks.runExclusively("retention", java.time.Duration.ofHours(1), java.time.Duration.ofMinutes(1),
-                        () -> deleteOlderThan(Instant.now().minus(settings.keep())));
+                        () -> {
+                            deleteOlderThan(Instant.now().minus(settings.keep()));
+                            deleteAuditOlderThan(Instant.now().minus(settings.auditKeep()));
+                        });
             } catch (RuntimeException ex) {
                 log.error("Retention clean-up failed", ex);
             }
@@ -102,9 +105,20 @@ public class RetentionCleaner {
         return deleted;
     }
 
+    /** Deletes the audit entries made before {@code cutoff}. @return how many */
+    public int deleteAuditOlderThan(Instant cutoff) {
+        int deleted = jdbc.update("DELETE FROM job_audit WHERE audited_at < :cutoff",
+                new MapSqlParameterSource("cutoff", java.sql.Timestamp.from(cutoff)));
+        if (deleted > 0) {
+            log.info("Retention: deleted {} audit entr{} made before {}", deleted, deleted == 1 ? "y" : "ies", cutoff);
+        }
+        return deleted;
+    }
+
     private void delete(List<Long> ids) {
         MapSqlParameterSource params = new MapSqlParameterSource("ids", ids);
         jdbc.update("DELETE FROM job_write_log WHERE job_instance_id IN (:ids)", params);
+        jdbc.update("DELETE FROM job_run_log WHERE job_instance_id IN (:ids)", params);
         jdbc.update("DELETE FROM job_task_instance WHERE job_instance_id IN (:ids)", params);
         jdbc.update("UPDATE job_instance SET resumed_from_id = NULL WHERE resumed_from_id IN (:ids)", params);
         jdbc.update("UPDATE job_instance SET replay_of_id = NULL WHERE replay_of_id IN (:ids)", params);

@@ -46,6 +46,13 @@ public class JobTaskInstance {
     @Column(name = "PAGES", nullable = false)
     private int pages;
 
+    /** How far the task is, 0 to 1; null if it does not say. */
+    @Column(name = "PROGRESS")
+    private Double progress;
+
+    @Column(name = "PROGRESS_MESSAGE", length = 500)
+    private String progressMessage;
+
     @Column(name = "FAILURE_REASON", length = 4000)
     private String failureReason;
 

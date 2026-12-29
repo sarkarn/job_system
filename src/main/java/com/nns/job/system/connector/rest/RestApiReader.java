@@ -70,7 +70,15 @@ final class RestApiReader implements SourceReader {
 
         Object body = send(uri);
         List<Map<String, Object>> records = records(body);
-        return new Page(records, nextCursor(body, records, pageNumber, pageSize));
+        Object next = nextCursor(body, records, pageNumber, pageSize);
+        if (pageNumber != null && paging.totalPagesPath() != null
+                && MapPaths.get(body, paging.totalPagesPath()) instanceof Number total && total.intValue() > 0) {
+            int done = pageNumber - paging.startPage() + 1;
+            int pages = total.intValue() - paging.startPage() + 1;
+            double progress = next == null ? 1.0 : Math.min(1.0, (double) done / Math.max(pages, 1));
+            return new Page(records, next, progress, "page " + done + " of " + pages);
+        }
+        return new Page(records, next);
     }
 
     @Override

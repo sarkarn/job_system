@@ -1,6 +1,7 @@
 package com.nns.job.system.api;
 
 import com.nns.job.system.core.error.InvalidRunRequestException;
+import com.nns.job.system.core.error.GroupBusyException;
 import com.nns.job.system.core.error.JobAlreadyRunningException;
 import com.nns.job.system.core.error.RunNotCancellableException;
 import com.nns.job.system.core.error.RunRejectedException;
@@ -25,7 +26,7 @@ class ApiExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
     }
 
-    @ExceptionHandler({JobInactiveException.class, RunNotResumableException.class, RunNotCancellableException.class,
+    @ExceptionHandler({GroupBusyException.class, JobInactiveException.class, RunNotResumableException.class, RunNotCancellableException.class,
             RunNotReplayableException.class})
     ProblemDetail conflict(RuntimeException ex) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());

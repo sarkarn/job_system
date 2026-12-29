@@ -2,6 +2,7 @@ package com.nns.job.system.core;
 
 import com.nns.job.system.config.JobSystemConfig;
 import com.nns.job.system.config.JobSystemProperties;
+import com.nns.job.system.core.error.GroupBusyException;
 import com.nns.job.system.core.error.InvalidRunRequestException;
 import com.nns.job.system.core.error.JobAlreadyRunningException;
 import com.nns.job.system.core.error.JobInactiveException;
@@ -18,6 +19,7 @@ import com.nns.job.system.db.entity.JobInstance;
 import com.nns.job.system.db.entity.JobTaskInstance;
 import com.nns.job.system.service.JobInstanceService;
 import com.nns.job.system.service.JobTaskInstanceService;
+import com.nns.job.system.service.PauseService;
 import com.nns.job.system.util.ErrorMessages;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -63,6 +65,7 @@ public class JobRunner {
     /** Completions of runs queued here, for {@link #await}; completed when this node runs them. */
     private final Map<Long, CompletableFuture<JobInstance>> queuedCompletions = new ConcurrentHashMap<>();
     private volatile boolean stopping;
+    private final PauseService pauses;
 
     private final List<JobCatalog> catalogs;
     private volatile Map<String, JobFactory> factories;
@@ -86,8 +89,10 @@ public class JobRunner {
                      ObjectProvider<RunListener> listeners,
                      DefinitionSnapshots snapshots,
                      ApplicationEventPublisher events,
-                     WriteLogService writeLog) {
+                     WriteLogService writeLog,
+                     PauseService pauses) {
         this.writeLog = writeLog;
+        this.pauses = pauses;
         this.catalogs = List.copyOf(catalogs);
         this.factories = index(catalogs.stream().map(JobCatalog::jobFactories).toList());
         this.snapshots = snapshots;
@@ -103,6 +108,18 @@ public class JobRunner {
     @EventListener(ContextClosedEvent.class)
     void stopping() {
         stopping = true;
+    }
+
+    /** Each group's maxConcurrent, for the groups that have one, as the current definitions say. */
+    public Map<String, Integer> groupCaps() {
+        Map<String, Integer> caps = new java.util.HashMap<>();
+        for (JobFactory job : factories.values()) {
+            com.nns.job.system.core.JobGroup group = job.group();
+            if (group != null && group.cap() > 0) {
+                caps.put(group.name(), group.cap());
+            }
+        }
+        return caps;
     }
 
     private static Map<String, JobFactory> index(List<? extends Collection<JobFactory>> catalogJobs) {
@@ -172,9 +189,10 @@ public class JobRunner {
             throw new JobNotFoundException(jobName);
         }
         if (!factory.enabled()) {
-            throw new JobInactiveException(jobName);
+            throw JobInactiveException.of(factory);
         }
         factory.checkOptions(options);
+        options = options.withParameters(factory.parameters().resolve(options.parameters()));
 
         JobExecutor executor = new JobExecutor(jobName, factory, trigger, options, origin, executorDependencies);
         executor.definitionHash(snapshots.record(factory));
@@ -198,20 +216,40 @@ public class JobRunner {
      * throws. A start that cannot happen is logged and reported to the run listeners
      * ({@link RunListener#launchFailed}), except a refusal because the job is running, when
      * {@code refusalIsFailure} is false: a schedule that finds its job still running skips the slot.
+     * A paused job (or a paused scheduler) is not started: a schedule slot or catch-up is skipped,
+     * a chain is a launch failure.
      */
     public Optional<StartedRun> startAutomatically(String jobName, RunTrigger trigger, RunOrigin origin,
                                                    boolean refusalIsFailure) {
+        return startAutomatically(jobName, trigger, origin, null, refusalIsFailure);
+    }
+
+    /** As {@link #startAutomatically(String, RunTrigger, RunOrigin, boolean)}, with parameters (chains). */
+    public Optional<StartedRun> startAutomatically(String jobName, RunTrigger trigger, RunOrigin origin,
+                                                   Map<String, Object> parameters, boolean refusalIsFailure) {
         try {
-            StartedRun run = start(jobName, trigger, RunOptions.NONE, origin);
+            Optional<PauseService.Pause> pause = pauses.pauseOf(jobName);
+            if (pause.isPresent()) {
+                String why = (pause.get().jobName() == null ? "the scheduler is paused" : "job '" + jobName + "' is paused")
+                        + " (by " + pause.get().pausedBy()
+                        + (pause.get().reason() == null ? "" : ": " + pause.get().reason()) + ")";
+                if (trigger == RunTrigger.CHAIN) {
+                    launchFailed(jobName, trigger, "Not started: " + why);
+                } else {
+                    log.info("Skipped the {} run of job '{}': {}", trigger, jobName, why);
+                }
+                return Optional.empty();
+            }
+            StartedRun run = start(jobName, trigger, RunOptions.parameters(parameters), origin);
             log.info("{} {} run {} of job '{}'", trigger, run.queued() ? "queued" : "started", run.runId(), jobName);
             return Optional.of(run);
-        } catch (JobAlreadyRunningException ex) {
+        } catch (JobAlreadyRunningException | GroupBusyException ex) {
             if (refusalIsFailure) {
                 launchFailed(jobName, trigger, ex.getMessage());
             } else {
                 log.warn("Skipped the {} run of job '{}': {}", trigger, jobName, ex.getMessage());
             }
-        } catch (JobNotFoundException | JobInactiveException | RunRejectedException ex) {
+        } catch (JobNotFoundException | JobInactiveException | RunRejectedException | InvalidRunRequestException ex) {
             launchFailed(jobName, trigger, ex.getMessage());
         } catch (RuntimeException ex) {
             log.error("The {} run of job '{}' could not start", trigger, jobName, ex);
@@ -252,7 +290,7 @@ public class JobRunner {
         JobFactory factory = factories.get(jobName);
         if (factory == null || !factory.enabled()) {
             String reason = factory == null ? "Job '" + jobName + "' is no longer defined"
-                    : "Job '" + jobName + "' is switched off";
+                    : JobInactiveException.of(factory).getMessage();
             JobInstanceService.QueuedEnd end = runs.endQueued(runId, RunStatus.FAILED, reason);
             if (end.ended()) {
                 completeQueued(runId);
@@ -263,8 +301,9 @@ public class JobRunner {
             }
             return;
         }
-        JobExecutor executor = new JobExecutor(jobName, factory, run.getTriggerSource(), RunOptions.NONE,
-                new RunOrigin(run.getTriggeredByRunId(), run.getScheduledFor()), executorDependencies);
+        // Its parameters were checked when it was queued, and are stored on it.
+        JobExecutor executor = new JobExecutor(jobName, factory, run.getTriggerSource(),
+                RunOptions.parameters(storedParameters(run)), new RunOrigin(run.getTriggeredByRunId(), run.getScheduledFor()), executorDependencies);
         executor.definitionHash(snapshots.record(factory));
         if (executor.adopt(runId) == null) {
             return;
@@ -298,6 +337,12 @@ public class JobRunner {
                 completeQueued(runId);
             }
         }
+    }
+
+    /** The parameters stored on a run, to start a resume or replay of it with; null for none. */
+    private static Map<String, Object> storedParameters(JobInstance run) {
+        Map<String, Object> stored = RunParameters.read(run.getParameters());
+        return stored.isEmpty() ? null : stored;
     }
 
     /** A queued run ended without running here: whoever waits for it gets its final state. */
@@ -375,7 +420,8 @@ public class JobRunner {
         }
         List<JobTaskInstance> tasks = executorDependencies.jobTaskInstanceService().findByJobInstanceId(runId);
         String checkpoint = tasks.size() == 1 ? tasks.getFirst().getCheckpoint() : null;
-        return start(stopped.getJobName(), RunTrigger.RESUME, RunOptions.resume(new ResumePoint(runId, checkpoint)));
+        return start(stopped.getJobName(), RunTrigger.RESUME, RunOptions.resume(new ResumePoint(runId, checkpoint))
+                .withParameters(storedParameters(stopped)));
     }
 
     /**
@@ -402,7 +448,8 @@ public class JobRunner {
                     ? "it logged no failed records"
                     : "its failed records were logged without their data (set tracking.logPayloads: true)");
         }
-        return start(original.getJobName(), RunTrigger.REPLAY, RunOptions.replay(runId));
+        return start(original.getJobName(), RunTrigger.REPLAY, RunOptions.replay(runId)
+                .withParameters(storedParameters(original)));
     }
 
     /**

@@ -44,7 +44,7 @@ final class FileReader implements SourceReader {
             Map<String, Object> record = open.next();
             if (record == null) {
                 if (!nextFile()) {
-                    return new Page(records, null);
+                    return new Page(records, null, 1.0, files.size() + " of " + files.size() + " file(s) read");
                 }
                 continue;
             }
@@ -60,7 +60,8 @@ final class FileReader implements SourceReader {
         Map<String, Object> next = new LinkedHashMap<>();
         next.put("file", files.get(fileIndex).getFileName().toString());
         next.put("row", row);
-        return new Page(records, next);
+        return new Page(records, next, (double) fileIndex / files.size(),
+                "reading file " + (fileIndex + 1) + " of " + files.size());
     }
 
     /** Opens the file and skips the rows the cursor says were read, unless already there. */

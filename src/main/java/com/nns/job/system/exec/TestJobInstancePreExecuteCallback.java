@@ -2,9 +2,10 @@ package com.nns.job.system.exec;
 
 import com.nns.job.system.core.JobInstancePreExecuteCallback;
 
+@lombok.extern.slf4j.Slf4j
 public class TestJobInstancePreExecuteCallback implements JobInstancePreExecuteCallback {
     @Override
     public void beforeStart() {
-        System.out.println("Performing Pre-Job Exection work");
+        log.info("Performing pre-job work");
     }
 }

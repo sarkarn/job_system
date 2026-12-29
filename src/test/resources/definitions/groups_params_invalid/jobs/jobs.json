@@ -1,0 +1,16 @@
+{
+  "jobs": [
+    {"jobName": "UnknownGroup", "factory": "f", "group": "nope"},
+    {"jobName": "ScheduledWithRequired", "factory": "f", "schedule": {"cron": "0 0 2 * * *"},
+     "parameters": {"asOf": {"type": "date", "required": true}}},
+    {"jobName": "Needs", "factory": "f", "parameters": {"asOf": {"type": "date", "required": true}}},
+    {"jobName": "ChainMissing", "factory": "f", "onSuccess": ["Needs"]},
+    {"jobName": "ChainUnknown", "factory": "f",
+     "onSuccess": [{"job": "Needs", "parameters": {"asOf": "2026-01-01", "colour": "red"}}]},
+    {"jobName": "ChainUndeclared", "factory": "f", "onSuccess": [{"job": "Needs", "parameters": {"asOf": "{{param.day}}"}}]},
+    {"jobName": "BadParam", "factory": "f", "parameters": {"x": {"type": "text", "required": true}}},
+    {"jobName": "ParamInTable", "parameters": {"region": {"type": "string", "default": "EU"}},
+     "source": {"connectionRef": "orders_api", "path": "/orders"},
+     "destination": {"connectionRef": "warehouse_pg", "table": "orders_{{param.region}}", "keyColumns": ["order_id"]}}
+  ]
+}

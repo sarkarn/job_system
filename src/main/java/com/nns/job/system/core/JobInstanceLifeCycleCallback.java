@@ -23,23 +23,24 @@ class JobInstanceLifeCycleCallback {
      * Saves the run and claims its job, or queues the run if the job is running and takes a queue.
      *
      * @param queueCapacity how many runs may wait for the job; 0 if none
+     * @param groupCap      how many runs of the job's group may run at once; 0 for no limit
      * @param onCreated     called with the run's id before it is committed, if it starts
      * @return true if the run started, false if it was queued
      * @throws com.nns.job.system.core.error.JobAlreadyRunningException if the job has a run in progress
      *         and the run cannot queue
      */
-    boolean onStart(int queueCapacity, java.util.function.LongConsumer onCreated) {
+    boolean onStart(int queueCapacity, int groupCap, java.util.function.LongConsumer onCreated) {
         Instant now = Instant.now();
         jobInstance.setStartTime(now);
         jobInstance.setLastModifiedDateTime(now);
         jobInstance.setStatus(RunStatus.RUNNING);
-        boolean started = jobInstanceService.startRun(jobInstance, queueCapacity, onCreated);
+        boolean started = jobInstanceService.startRun(jobInstance, queueCapacity, groupCap, onCreated);
         if (started) {
             log.info("Started job instance {} (job '{}', trigger {}, environment {})", jobInstance.getId(),
                     jobInstance.getJobName(), jobInstance.getTriggerSource(), jobInstance.getEnvironment());
         } else {
-            log.info("Queued job instance {} (job '{}', trigger {}): the job is running", jobInstance.getId(),
-                    jobInstance.getJobName(), jobInstance.getTriggerSource());
+            log.info("Queued job instance {} (job '{}', trigger {}): the job, or its group, is busy",
+                    jobInstance.getId(), jobInstance.getJobName(), jobInstance.getTriggerSource());
         }
         return started;
     }

@@ -48,6 +48,16 @@ public interface JobFactory {
         return null;
     }
 
+    /** The group the job belongs to; {@code null} (the default) for none. */
+    default JobGroup group() {
+        return null;
+    }
+
+    /** The parameters a run of the job can be given; none by default. */
+    default JobParameters parameters() {
+        return JobParameters.NONE;
+    }
+
     /** Timeout, what happens to a start while the job runs, and the jobs started after a run. */
     default RunPolicy runPolicy() {
         return RunPolicy.DEFAULT;

@@ -1,0 +1,5 @@
+{
+  "finance": {"description": "Finance loads", "maxConcurrent": 2,
+              "notification": {"to": ["finance-data@example.com"]}},
+  "ops": {}
+}

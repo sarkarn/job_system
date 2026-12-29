@@ -168,4 +168,47 @@ class DefinitionLoaderTest {
                         p -> assertThat(p).isEqualTo("jobs/jobs.json (job 'Self'): chains form a loop: Self -> Self"
                                 + " (a job may not start itself, directly or through other jobs)")));
     }
+
+    @Test
+    void groupsAndParameters_load_withEnvironmentOverridesOfGroups() {
+        DefinitionLoader.Loaded loaded = loadAll("groups_params", "local");
+
+        assertThat(loaded.groups()).containsOnlyKeys("finance", "ops");
+        assertThat(loaded.groups().get("finance").maxConcurrent()).isEqualTo(2);
+        assertThat(loaded.groups().get("finance").enabled()).isTrue();
+        assertThat(loaded.groups().get("finance").notification().to()).containsExactly("finance-data@example.com");
+        assertThat(loaded.groups().get("ops").cap()).isZero();
+        assertThat(loadAll("groups_params", "dev").groups().get("finance").enabled()).isFalse();
+
+        JavaJobDefinition report = loaded.javaJobs().stream().map(DefinitionLoader.JavaJob::definition)
+                .filter(job -> job.jobName().equals("Report")).findFirst().orElseThrow();
+        assertThat(report.group()).isEqualTo("finance");
+        assertThat(report.jobParameters().resolve(null)).containsEntry("region", "EU");
+        assertThat(report.runPolicy().onSuccess()).singleElement().satisfies(target -> {
+            assertThat(target.job()).isEqualTo("Marts");
+            assertThat(target.parametersFor(java.util.Map.of("region", "US")))
+                    .containsEntry("region", "US").containsEntry("asOf", "2026-01-31");
+        });
+        assertThat(job(loaded.pipelineJobs(), "orders").definition().group()).isEqualTo("ops");
+    }
+
+    @Test
+    void groupsAndParameters_areChecked() {
+        assertThatThrownBy(() -> loadAll("groups_params_invalid", "local"))
+                .isInstanceOfSatisfying(DefinitionException.class, ex -> assertThat(ex.problems()).satisfiesExactlyInAnyOrder(
+                        p -> assertThat(p).isEqualTo("groups.json (group 'bad'): maxConcurrent must be at least 1, was 0"),
+                        p -> assertThat(p).startsWith("jobs/jobs.json (job 'UnknownGroup'): group: unknown group 'nope'"),
+                        p -> assertThat(p).startsWith("jobs/jobs.json (job 'ScheduledWithRequired'): ")
+                                .contains("a job with required parameters [asOf] cannot have a schedule"),
+                        p -> assertThat(p).isEqualTo("jobs/jobs.json (job 'ChainMissing'): onSuccess: job 'Needs'"
+                                + " requires parameter(s) [asOf]"),
+                        p -> assertThat(p).isEqualTo("jobs/jobs.json (job 'ChainUnknown'): onSuccess: job 'Needs'"
+                                + " takes no parameter(s) [colour]"),
+                        p -> assertThat(p).isEqualTo("jobs/jobs.json (job 'ChainUndeclared'): onSuccess: job 'Needs'"
+                                + " is passed {{param.x}} of parameter(s) [day] that this job does not declare"),
+                        p -> assertThat(p).startsWith("jobs/jobs.json (job 'BadParam'): ").contains("parameters.x: ")
+                                .contains("type must be one of"),
+                        p -> assertThat(p).isEqualTo("jobs/jobs.json (job 'ParamInTable'): destination.table:"
+                                + " {{param.x}} is not allowed here (a postgres connection takes none)")));
+    }
 }

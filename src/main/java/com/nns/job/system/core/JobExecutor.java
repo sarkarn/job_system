@@ -133,6 +133,10 @@ public class JobExecutor {
         jobInstance.setJobName(jobName);
         jobInstance.setScheduledFor(origin.scheduledFor());
         jobInstance.setTriggeredByRunId(origin.triggeredByRunId());
+        jobInstance.setStartedBy(startedBy());
+        jobInstance.setParameters(RunParameters.write(options.parameters()));
+        JobGroup group = jobFactory.group();
+        jobInstance.setGroupName(group == null ? null : group.name());
         jobInstance.setTriggerSource(trigger);
         jobInstance.setEnvironment(deps.environment());
         jobInstance.setDryRun(options.dryRun());
@@ -143,7 +147,7 @@ public class JobExecutor {
         try {
             // Registered before the row commits, so a committed RUNNING row that is not in
             // ActiveRuns always belongs to an application that stopped.
-            boolean started = lifeCycle.onStart(queueCapacity, id -> {
+            boolean started = lifeCycle.onStart(queueCapacity, group == null ? 0 : group.cap(), id -> {
                 control = newControl(id);
                 deps.activeRuns().add(control);
             });
@@ -183,6 +187,15 @@ public class JobExecutor {
             }
             throw ex;
         }
+    }
+
+    /** Who starts the run: the scheduler, the run whose end chains to it, or the API key of the request. */
+    private String startedBy() {
+        return switch (trigger) {
+            case SCHEDULE, CATCH_UP -> "scheduler";
+            case CHAIN -> origin.triggeredByRunId() == null ? null : "run " + origin.triggeredByRunId();
+            default -> com.nns.job.system.security.Actors.current().orElse(null);
+        };
     }
 
     private RunControl newControl(Long id) {

@@ -1,0 +1,13 @@
+{
+  "jobs": [
+    {"jobName": "Report", "factory": "f", "group": "finance",
+     "parameters": {"region": {"type": "string", "allowed": ["EU", "US"], "default": "EU"}},
+     "onSuccess": [{"job": "Marts", "parameters": {"region": "{{param.region}}", "asOf": "2026-01-31"}}]},
+    {"jobName": "Marts", "factory": "f",
+     "parameters": {"region": {"type": "string", "default": "EU"}, "asOf": {"type": "date", "required": true}}},
+    {"jobName": "orders", "group": "ops",
+     "parameters": {"region": {"type": "string", "default": "EU"}},
+     "source": {"connectionRef": "orders_api", "path": "/regions/{{param.region}}/orders"},
+     "destination": {"connectionRef": "warehouse_pg", "table": "orders", "keyColumns": ["order_id"]}}
+  ]
+}

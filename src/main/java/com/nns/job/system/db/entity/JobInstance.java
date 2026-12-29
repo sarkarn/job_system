@@ -95,6 +95,18 @@ public class JobInstance {
     @Column(name = "TRIGGERED_BY_RUN_ID")
     private Long triggeredByRunId;
 
+    /** The run's parameters as JSON, defaults included. */
+    @Column(name = "PARAMETERS")
+    private String parameters;
+
+    /** The job's group when the run was recorded. */
+    @Column(name = "GROUP_NAME", length = 100)
+    private String groupName;
+
+    /** Who started the run: an API key's name, {@code anonymous}, {@code scheduler} or {@code run <id>}. */
+    @Column(name = "STARTED_BY", length = 100)
+    private String startedBy;
+
     @Column(name = "start_time")
     private Instant startTime;
 

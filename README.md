@@ -16,7 +16,7 @@ curl http://localhost:8080/api/runs/1                       # poll until status 
 ./gradlew test                               # uses in-memory H2; no database needed
 ```
 
-Locally (`JOB_ENVIRONMENT` unset, so `local`) the API is open. Anywhere else set `JOB_API_KEYS` (comma separated) and send one in the `X-API-Key` header; the application does not start without keys outside `local`. `/actuator/health` is always open.
+Locally (`JOB_ENVIRONMENT` unset, so `local`) the API is open. Anywhere else set API keys and send one in the `X-API-Key` header; the application does not start without keys outside `local`. `/actuator/health` is always open. See [API keys and audit](#api-keys-and-audit).
 
 The database connection can be overridden with `JOB_DB_URL`, `JOB_DB_USERNAME` and `JOB_DB_PASSWORD`.
 Task retries, the task thread pool and the environment name recorded on each run are set with the `job-system.*` properties in `application.properties`.
@@ -32,7 +32,7 @@ jobs/*.json                 one job per file, or {"jobs": [...]}
 environments/<env>.json     overrides of "connections" and "jobs" for one environment
 ```
 
-Every job has a `jobName` (letters, digits, `_` and `-`; used in the API path and stored on its runs), and may have a `description`, `enabled` (default `true`; a disabled job answers 409), a `schedule` and a `notification`. A job is either a pipeline job (a `source` and a `destination`, see below) or a Java job (a `factory`).
+Every job has a `jobName` (letters, digits, `_` and `-`; used in the API path and stored on its runs), and may have a `description`, `enabled` (default `true`; a disabled job answers 409), a `group`, `parameters`, a `schedule` and a `notification`. A job is either a pipeline job (a `source` and a `destination`, see below) or a Java job (a `factory`).
 
 ## Java jobs
 For work that is not a pipeline, implement `TaskFactory` as a Spring bean and name the bean in the job's file. Its `createTasks()` returns new `Task` objects for each run; the tasks run in parallel on a shared thread pool. A bean that no file names never runs. See `exec/TestJobFactory` and `job-definitions/jobs/test_job.json`:
@@ -55,6 +55,7 @@ When a task throws, the class of the exception decides what happens:
 - Anything else is retried unless `job-system.task.retry-unclassified=false`.
 
 The default retry policy comes from `job-system.task.*`; a Java job can override it with `TaskFactory.retryPolicy()`.
+A task can say how far it is with `progress(fraction, message)` (saved at most once a second); `GET /api/runs/{id}` shows it. A task that needs its run's parameters overrides `createTasks(RunContext run)` and reads `run.parameters()` or `run.parameter("region")`.
 To keep calls to a shared system under a limit, take a limiter from `RateLimiterRegistry.forKey(name, perMinute)` and call `acquire()` before each call.
 
 `POST /api/jobs/{jobName}/runs` starts the job and answers **202** at once, with `Location: /api/runs/{id}`. `GET /api/runs/{id}` shows the run: status (`RUNNING`, then `SUCCEEDED`, `PARTIAL`, `FAILED` or `CANCELLED`), record counts (updated while it runs) and its tasks. Times are UTC.
@@ -203,19 +204,23 @@ A job that copies records from a REST API, a Postgres table or files into Postgr
 
 | Request | What it does |
 |---|---|
-| `GET /api/jobs` | Every job: type, enabled, schedule, the run in progress, the last run |
+| `GET /api/jobs?group=` | Every job (or a group's): type, group, enabled, schedule, pause, the run in progress, the last run |
 | `GET /api/jobs/{jobName}` | One job, with its definition after templates and environment overrides. Credentials are masked; secret references (`{secret: name}`) are shown as written |
 | `GET /api/jobs/{jobName}/validate` | Reads the definitions from disk again and lists what would stop this job loading at the next restart |
 | `GET /api/jobs/{jobName}/runs?limit=20` | The job's latest runs, newest first |
 | `GET /api/jobs/{jobName}/stats?last=50` | Figures over the job's last finished runs: runs by status, success rate, average and 95th percentile duration, average records, when it last succeeded. Replays are left out, and dry runs too unless `includeDryRuns=true` |
-| `POST /api/jobs/{jobName}/runs` | Starts a run (202) |
-| `GET /api/runs/{id}` | A run and its tasks, the run that started it (`triggeredByRunId`), the runs it started (`triggeredRuns`) and its schedule slot (`scheduledFor`) |
+| `POST /api/jobs/{jobName}/runs` | Starts a run (202); the body may hold `overrides` and `parameters` |
+| `POST /api/jobs/{jobName}/pause`, `/resume` | Pauses or resumes the job's schedule; the body may hold a `reason` |
+| `GET /api/scheduler`, `POST /api/scheduler/pause`, `/resume` | The same for every job |
+| `GET /api/runs/{id}` | A run and its tasks, its `parameters`, who started it (`startedBy`), its `progress`, the run that started it (`triggeredByRunId`), the runs it started (`triggeredRuns`) and its schedule slot (`scheduledFor`) |
+| `GET /api/runs/{id}/log?after=0&limit=500` | The run's log lines after `after`, and `next` to ask after; follow a run by asking again until `finished` |
 | `GET /api/runs/{id}/failures?limit=100` | The run's failed records from `JOB_WRITE_LOG` |
 | `POST /api/runs/{id}/resume` | Starts a run that carries on from a `FAILED` or `CANCELLED` run (202) |
 | `POST /api/runs/{id}/replay` | Starts a run that processes the run's failed records again (202) |
 | `POST /api/runs/{id}/cancel` | Asks a run to stop (202); it ends `CANCELLED`. A `QUEUED` run is cancelled at once |
 | `GET /api/runs/{id}/definition` | The definition the run used |
 | `POST /api/definitions/reload` | Reads the definitions again and starts using them |
+| `GET /api/audit?jobName=&since=&limit=100` | Who changed what through the API, newest first |
 
 A job runs once at a time: a second start answers 409, unless the job queues its runs (see [Run control](#run-control)). Cancelling interrupts the run's tasks: they stop at their next wait (an HTTP call, a retry delay, a rate limit) or between pages, so a pipeline run can be resumed from its last page. A database statement in progress is not interrupted.
 
@@ -250,14 +255,63 @@ Webhooks are sent in the background. A request that fails with a network error, 
 ```
 
 - `timeoutMinutes` cancels a run that goes on longer, in place of `job-system.runs.max-duration`.
-- `onOverlap` is `skip` (the default: a start while the job runs answers 409, a schedule slot is skipped) or `queue`: the start is saved as a `QUEUED` run, up to `queueLimit` (default 1) waiting runs, and they start one by one, oldest first, as each run ends. Only plain starts queue; dry runs, watermark overrides, resumes and replays answer 409. A full queue answers 409. `GET /api/jobs` and `/api/jobs/{jobName}` show `queuedRuns`.
+- `onOverlap` is `skip` (the default: a start while the job runs answers 409, a schedule slot is skipped) or `queue`: the start is saved as a `QUEUED` run, up to `queueLimit` (default 1) waiting runs, and they start one by one, oldest first, as each run ends. Only plain starts queue (they may have parameters); dry runs, watermark overrides, resumes and replays answer 409. A full queue answers 409. `GET /api/jobs` and `/api/jobs/{jobName}` show `queuedRuns`.
 - `onSuccess`, `onPartial` and `onFailure` start other jobs when a run ends `SUCCEEDED`, `PARTIAL` or `FAILED` (not `CANCELLED`, and not after dry runs or replays). The started runs have trigger `CHAIN` and `triggeredByRunId`. Chains to unknown jobs, and chains that loop back to a job, are refused when the definitions load. A chained job that is disabled or already running is a launch failure: logged, and sent to webhooks as `LAUNCH_FAILED`.
+
+## Run parameters
+
+```json
+{"jobName": "RegionLoad", "factory": "regionLoad",
+ "parameters": {"region": {"type": "string", "allowed": ["EU", "US"], "default": "EU", "description": "Which region"},
+                "asOf":   {"type": "date", "required": true}}}
+```
+
+- Types are `string`, `int`, `decimal`, `bool`, `date` (`2026-01-31`) and `timestamp` (`2026-01-31T02:00:00Z`). A parameter is either `"required": true` or has a `default`, not both; `allowed` limits the values.
+- `POST /api/jobs/{jobName}/runs` takes `{"parameters": {"region": "US", "asOf": "2026-01-31"}}`. A parameter that is missing, unknown, of the wrong type or not allowed answers 400 naming it (never echoing the value). The run stores its parameters, defaults included; resumes and replays reuse them.
+- Scheduled and catch-up runs use the defaults, so a job with a required parameter cannot have a schedule.
+- A chain can pass values: `"onSuccess": [{"job": "load_marts", "parameters": {"region": "{{param.region}}", "asOf": "2026-01-31"}}]`. A chain must give every parameter its target requires; both are checked when definitions load.
+- Pipeline jobs use `{{param.name}}` in a REST source or destination's `path`, `params`, `headers` and `body`, and in a file source's `path`, never in SQL options such as `table`. A value in a REST `path` is encoded as one path segment, so it cannot change the endpoint. A value in a file `path` may not hold `/`, `\`, `..` or a glob character; such a run fails. Java jobs read `RunContext.parameters()`.
+- Parameters are stored and shown by the API: never put secrets in them.
+
+## Job groups
+
+In `groups.json`:
+
+```json
+{"finance": {"description": "Finance loads", "enabled": true, "maxConcurrent": 2,
+             "notification": {"on": ["FAILED"], "to": ["finance-data@example.com"]}}}
+```
+
+A job joins a group with `"group": "finance"`; `environments/<env>.json` can override groups under `"groups"`. A disabled group switches off its jobs (409 says the group is off). A group's `notification` applies to its jobs that have none of their own. `maxConcurrent` caps how many of the group's jobs run at once, across all nodes; a start over the cap follows its job's `onOverlap`: 409, or queued until a run of the group ends. `GET /api/jobs?group=finance` lists a group's jobs. A changed or removed `maxConcurrent` takes effect at the next sweep (`job-system.runs.sweep-interval`), which also starts runs that were waiting for a group place that is now free.
+
+## Pausing
+
+`POST /api/jobs/{jobName}/pause` (body `{"reason": "..."}`, optional) stops the job starting by itself: no schedule slot, catch-up or chain starts it, though it can still be started through the API. A chain to a paused job is a launch failure. `POST /api/scheduler/pause` does the same for every job. Pauses are kept in `JOB_PAUSE`, so every node sees them at once, and a reload keeps them. `GET /api/jobs` shows who paused a job, when and why. Resuming a job with `catchUp` runs the slot it missed while paused.
+
+## Progress and run logs
+
+- A run's `progress` (0 to 1) is the mean of its tasks': pipeline tasks report files read out of files found (file source), or pages out of the total when a REST source has `totalPagesPath`; Java tasks call `progress(fraction, message)`.
+- Each run keeps its log lines at INFO and above in `JOB_RUN_LOG`, at most `job-system.run-log.max-lines` (5000) a run, with a last line saying how many were dropped. Only the application's own loggers are kept (`job-system.run-log.loggers`, default `com.nns.job.system`, plus the packages of your `TaskFactory`, `GenericHandler` and `RecordHook` beans): library messages can quote record values. An exception is kept as its class only. Lines are written in the background, so the last ones can arrive a moment after the run ends. `job-system.run-log.enabled=false` keeps none.
+
+## API keys and audit
+
+```properties
+JOB_API_KEYS=...                          # each an ADMIN key, named key-1, key-2, ...
+job-system.security.keys[0].name=reporting
+job-system.security.keys[0].role=READ
+job-system.security.keys[0].key=${REPORTING_API_KEY}
+```
+
+- Roles: `READ` (GET requests only), `OPERATE` (also start, cancel, resume, replay, pause and resume) and `ADMIN` (also reload definitions and read the audit log). A request the key's role does not allow answers 403.
+- Runs record who started them (`startedBy`): the key's name, `anonymous` where the API is open, `scheduler`, or `run <id>` for a chained run.
+- Every request that changes something (any method but GET and HEAD), refusals included, is recorded in `JOB_AUDIT`: when, the key's name, the action (`POST /api/jobs/{jobName}/runs`), the job, the run, the HTTP status, and what changed or why it was refused. `GET /api/audit` shows it. Requests without a valid key are counted in the `job.api.unauthorized` metric instead. Keys themselves are never logged or stored.
 
 ## Housekeeping
 
+- Every sweep also gives free places in capped groups to the oldest runs queued for them.
 - Runs share a bounded pool: `job-system.runs.max-concurrent` (4) run at once and `job-system.runs.queue-capacity` (100) can wait. A waiting run already shows as `RUNNING` (its job is claimed in `JOB_LOCK`) and can be cancelled.
 - Every `job-system.runs.sweep-interval` (1m), and at startup, runs left `RUNNING` by a stopped or crashed application are marked `FAILED` (they can then be resumed), and runs going longer than their job's `timeoutMinutes`, or `job-system.runs.max-duration` (6h), are cancelled; the time counts from the start request, so time spent waiting in the pool counts. Queued runs whose turn has come but that no node started are started. Stopping the application cancels the runs in progress; they record `CANCELLED` and can be resumed.
-- At 03:30 UTC (`job-system.retention.cron`; `-` turns it off), finished runs older than `job-system.retention.keep` (90d) are deleted with their tasks and write log. Each job's latest run, latest non-dry run and latest run that set a watermark are always kept.
+- At 03:30 UTC (`job-system.retention.cron`; `-` turns it off), finished runs older than `job-system.retention.keep` (90d) are deleted with their tasks, write log and run log, and audit entries older than `job-system.retention.audit-keep` (365d). Each job's latest run, latest non-dry run and latest run that set a watermark are always kept.
 
 ## Several nodes
 
@@ -287,7 +341,7 @@ Defaults are `job-system.circuit-breaker.*` (`enabled`, `failure-rate-threshold`
 
 ## Monitoring
 
-- `/actuator/health`, `/actuator/info`, `/actuator/metrics`. Metrics: `job.runs` (job, status, trigger), `job.run.duration`, `job.records` (job, outcome), `job.retries`, `job.runs.active`.
+- `/actuator/health`, `/actuator/info`, `/actuator/metrics`. Metrics: `job.runs` (job, status, trigger), `job.run.duration`, `job.records` (job, outcome), `job.retries`, `job.runs.active`, `job.api.unauthorized`.
 - Every log line written for a run shows `[jobName:runId]`.
 
 # License

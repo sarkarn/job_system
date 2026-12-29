@@ -22,7 +22,41 @@ public record JobSystemProperties(@DefaultValue("local") String environment,
                                   @DefaultValue Security security,
                                   @DefaultValue Notification notification,
                                   @DefaultValue Scheduling scheduling,
-                                  @DefaultValue CircuitBreakerSettings circuitBreaker) {
+                                  @DefaultValue CircuitBreakerSettings circuitBreaker,
+                                  @DefaultValue RunLog runLog) {
+
+    @ConstructorBinding
+    public JobSystemProperties {
+    }
+
+    /** For tests and code written before run logs. */
+    public JobSystemProperties(String environment, TaskSettings task, PoolSettings pool, Definitions definitions,
+                               RunSettings runs, Retention retention, Security security, Notification notification,
+                               Scheduling scheduling, CircuitBreakerSettings circuitBreaker) {
+        this(environment, task, pool, definitions, runs, retention, security, notification, scheduling, circuitBreaker,
+                new RunLog(true, 5000, List.of("com.nns.job.system")));
+    }
+
+    /**
+     * Each run's log lines, kept with the run (GET /api/runs/{id}/log).
+     *
+     * @param enabled  false keeps no run logs
+     * @param maxLines most lines kept per run; a last line says how many more were dropped
+     * @param loggers  the loggers (name prefixes) whose lines are kept, besides the packages of the
+     *                 application's TaskFactory, GenericHandler and RecordHook beans. Library loggers
+     *                 are left out by default: their messages can quote record values.
+     */
+    public record RunLog(@DefaultValue("true") boolean enabled,
+                         @DefaultValue("5000") int maxLines,
+                         @DefaultValue("com.nns.job.system") List<String> loggers) {
+
+        public RunLog {
+            if (maxLines < 1) {
+                throw new IllegalArgumentException("job-system.run-log.max-lines must be at least 1");
+            }
+            loggers = loggers == null ? List.of() : List.copyOf(loggers);
+        }
+    }
 
     /**
      * How runs are started and watched.
@@ -61,20 +95,96 @@ public record JobSystemProperties(@DefaultValue("local") String environment,
     /**
      * How long finished runs are kept.
      *
-     * @param keep how old a finished run must be before it is deleted
-     * @param cron when the clean-up runs (UTC); "-" turns it off
+     * @param keep      how old a finished run must be before it is deleted
+     * @param cron      when the clean-up runs (UTC); "-" turns it off
+     * @param auditKeep how old an audit entry must be before it is deleted; longer than runs, since
+     *                  it records who changed what
      */
     public record Retention(@DefaultValue("90d") Duration keep,
-                            @DefaultValue("0 30 3 * * *") String cron) {
+                            @DefaultValue("0 30 3 * * *") String cron,
+                            @DefaultValue("365d") Duration auditKeep) {
+
+        @ConstructorBinding
+        public Retention {
+        }
+
+        public Retention(Duration keep, String cron) {
+            this(keep, cron, Duration.ofDays(365));
+        }
     }
 
     /**
      * API access.
      *
-     * @param apiKeys keys accepted in the X-API-Key header (env JOB_API_KEYS, comma separated).
-     *                With none, the API is open in the local environment and startup fails elsewhere.
+     * @param apiKeys keys accepted in the X-API-Key header (env JOB_API_KEYS, comma separated), each
+     *                with role ADMIN and named key-1, key-2, ... in the order given
+     * @param keys    named keys with a role: {@code job-system.security.keys[0].name}, {@code .role}
+     *                (READ, OPERATE or ADMIN) and {@code .key}, the key itself, from an environment
+     *                variable or secret store. With no key of either kind, the API is open in the
+     *                local environment and startup fails elsewhere.
      */
-    public record Security(@DefaultValue List<String> apiKeys) {
+    public record Security(@DefaultValue List<String> apiKeys, @DefaultValue List<NamedKey> keys) {
+
+        @ConstructorBinding
+        public Security {
+            apiKeys = apiKeys == null ? List.of() : apiKeys.stream().map(String::trim).filter(k -> !k.isEmpty()).toList();
+            keys = keys == null ? List.of() : List.copyOf(keys);
+            java.util.Set<String> names = new java.util.HashSet<>();
+            for (int i = 0; i < apiKeys.size(); i++) {
+                names.add("key-" + (i + 1));
+            }
+            java.util.Set<String> values = new java.util.HashSet<>(apiKeys);
+            for (NamedKey key : keys) {
+                if (!names.add(key.name())) {
+                    throw new IllegalArgumentException("job-system.security.keys: the name '" + key.name()
+                            + "' is used twice (the keys in api-keys are named key-1, key-2, ...)");
+                }
+                if (!values.add(key.key())) {
+                    throw new IllegalArgumentException("job-system.security.keys: key '" + key.name()
+                            + "' has the same value as another key");
+                }
+            }
+        }
+
+        public Security(List<String> apiKeys) {
+            this(apiKeys, List.of());
+        }
+
+        /** Whether any key is set; without one the API is open (local environment only). */
+        public boolean hasKeys() {
+            return !apiKeys.isEmpty() || !keys.isEmpty();
+        }
+
+        /**
+         * A named API key. The name is recorded as the actor in the audit log and on the runs the key
+         * starts; the key itself is never logged or stored.
+         *
+         * @param role READ (GET requests only), OPERATE (also start, cancel, resume, replay, pause) or
+         *             ADMIN (also reload definitions and read the audit log)
+         */
+        public record NamedKey(String name, String role, String key) {
+
+            public NamedKey {
+                if (name == null || !name.matches("[A-Za-z0-9_.-]{1,100}")) {
+                    throw new IllegalArgumentException("job-system.security.keys: a name must be 1 to 100 letters,"
+                            + " digits, '.', '_' or '-'");
+                }
+                if (role == null || !java.util.Set.of("READ", "OPERATE", "ADMIN").contains(role.trim().toUpperCase())) {
+                    throw new IllegalArgumentException("job-system.security.keys: key '" + name
+                            + "' needs a role of READ, OPERATE or ADMIN");
+                }
+                role = role.trim().toUpperCase();
+                if (key == null || key.isBlank()) {
+                    throw new IllegalArgumentException("job-system.security.keys: key '" + name + "' has no key");
+                }
+                key = key.trim();
+            }
+
+            @Override
+            public String toString() {
+                return "NamedKey[name=" + name + ", role=" + role + "]"; // never the key
+            }
+        }
     }
 
     /**

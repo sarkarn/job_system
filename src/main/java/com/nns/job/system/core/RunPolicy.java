@@ -23,7 +23,7 @@ import java.util.Set;
  * @param timeout {@code null} to use {@code job-system.runs.max-duration}
  */
 public record RunPolicy(Duration timeout, Overlap onOverlap, int queueLimit,
-                        List<String> onSuccess, List<String> onPartial, List<String> onFailure) {
+                        List<ChainTarget> onSuccess, List<ChainTarget> onPartial, List<ChainTarget> onFailure) {
 
     /** What happens to a start while the job is running. */
     public enum Overlap {
@@ -48,7 +48,7 @@ public record RunPolicy(Duration timeout, Overlap onOverlap, int queueLimit,
      * @throws IllegalArgumentException naming the field that is wrong
      */
     public static RunPolicy of(Integer timeoutMinutes, String onOverlap, Integer queueLimit,
-                               List<String> onSuccess, List<String> onPartial, List<String> onFailure) {
+                               List<?> onSuccess, List<?> onPartial, List<?> onFailure) {
         if (timeoutMinutes != null && timeoutMinutes < 1) {
             throw new IllegalArgumentException("timeoutMinutes must be at least 1, was " + timeoutMinutes);
         }
@@ -63,7 +63,8 @@ public record RunPolicy(Duration timeout, Overlap onOverlap, int queueLimit,
         }
         return new RunPolicy(timeoutMinutes == null ? null : Duration.ofMinutes(timeoutMinutes), overlap,
                 queueLimit == null ? 1 : queueLimit,
-                names("onSuccess", onSuccess), names("onPartial", onPartial), names("onFailure", onFailure));
+                ChainTarget.list("onSuccess", onSuccess), ChainTarget.list("onPartial", onPartial),
+                ChainTarget.list("onFailure", onFailure));
     }
 
     private static Overlap overlap(String value) {
@@ -77,30 +78,13 @@ public record RunPolicy(Duration timeout, Overlap onOverlap, int queueLimit,
         };
     }
 
-    private static List<String> names(String field, List<String> names) {
-        if (names == null) {
-            return List.of();
-        }
-        List<String> checked = new ArrayList<>();
-        for (String name : names) {
-            if (name == null || name.isBlank()) {
-                throw new IllegalArgumentException(field + " holds an empty job name");
-            }
-            if (checked.contains(name)) {
-                throw new IllegalArgumentException(field + " names job '" + name + "' twice");
-            }
-            checked.add(name);
-        }
-        return checked;
-    }
-
     /** How many starts may wait while the job runs: 0 unless the job queues. */
     public int queueCapacity() {
         return onOverlap == Overlap.QUEUE ? queueLimit : 0;
     }
 
     /** The jobs to start after a run that ended with this status. */
-    public List<String> chainedOn(RunStatus status) {
+    public List<ChainTarget> chainedOn(RunStatus status) {
         return switch (status) {
             case SUCCEEDED -> onSuccess;
             case PARTIAL -> onPartial;
@@ -111,9 +95,10 @@ public record RunPolicy(Duration timeout, Overlap onOverlap, int queueLimit,
 
     /** Every job this job may start, whatever the status. */
     public Set<String> chainTargets() {
-        Set<String> all = new LinkedHashSet<>(onSuccess);
-        all.addAll(onPartial);
-        all.addAll(onFailure);
+        Set<String> all = new LinkedHashSet<>();
+        for (List<ChainTarget> targets : List.of(onSuccess, onPartial, onFailure)) {
+            targets.forEach(target -> all.add(target.job()));
+        }
         return all;
     }
 }

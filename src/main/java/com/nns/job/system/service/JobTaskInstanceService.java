@@ -11,4 +11,8 @@ public interface JobTaskInstanceService {
     JobTaskInstance updateJobTaskInstance(JobTaskInstance jobTaskInstance);
 
     List<JobTaskInstance> findByJobInstanceId(Long jobInstanceId);
+
+    /** Saves only the task's progress and progress message. */
+    default void saveProgress(JobTaskInstance task) {
+    }
 }

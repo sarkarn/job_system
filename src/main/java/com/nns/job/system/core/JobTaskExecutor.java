@@ -23,6 +23,7 @@ public class JobTaskExecutor extends AbstractJobTaskExecutor implements Callable
         this.run = run;
         jobTaskInstance.setJobInstanceId(run.runId());
         task.setJobTaskInstance(jobTaskInstance);
+        task.setProgressSink(jobTaskInstanceService::saveProgress);
     }
 
     /** What the task had recorded on its task instance; read after it has finished. */

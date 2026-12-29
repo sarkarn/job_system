@@ -154,6 +154,9 @@ public class PipelineTask extends Task {
                 tracker.logWrites(entries);
 
                 progress.cursor = page.nextCursor();
+                if (page.progress() != null) {
+                    progress(page.progress(), page.progressMessage());
+                }
                 saveCheckpoint(tracker, progress);
                 if (progress.cursor == null) {
                     if (reader instanceof ReplayReader replay && replay.unreadable() > 0) {

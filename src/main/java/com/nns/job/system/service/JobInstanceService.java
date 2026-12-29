@@ -19,15 +19,31 @@ public interface JobInstanceService {
     }
 
     /**
-     * Saves a new run and claims its job, in one transaction: at most one run per job is active.
-     * If the job is held and {@code queueCapacity} is above zero, the run is saved QUEUED instead,
-     * unless that many runs are queued already.
+     * Saves a new run and claims its job, in one transaction: at most one run per job is active,
+     * and at most {@code groupCap} jobs of the run's group ({@link JobInstance#getGroupName()}).
+     * If the job is held, or its group full, and {@code queueCapacity} is above zero, the run is
+     * saved QUEUED instead, unless that many runs are queued already.
      *
+     * @param groupCap  the group's maxConcurrent; 0 for no limit
      * @param onCreated called with the run's id before the transaction commits, if the run started
      * @return true if the run started, false if it was queued
      * @throws JobAlreadyRunningException if another run holds the job and the run cannot queue; nothing is saved then
+     * @throws com.nns.job.system.core.error.GroupBusyException if the group is full and the run cannot queue
      */
-    boolean startRun(JobInstance run, int queueCapacity, LongConsumer onCreated);
+    boolean startRun(JobInstance run, int queueCapacity, int groupCap, LongConsumer onCreated);
+
+    default boolean startRun(JobInstance run, int queueCapacity, LongConsumer onCreated) {
+        return startRun(run, queueCapacity, 0, onCreated);
+    }
+
+    /**
+     * Brings the groups' limits up to date, then gives free places to the oldest runs queued for
+     * them (after a crash, or a raised or removed maxConcurrent).
+     *
+     * @param caps each capped group's maxConcurrent, as the definitions now say; a group not in it has no limit
+     * @return the runs that now hold their job, for the caller to start
+     */
+    List<Long> fillGroupPlaces(Map<String, Integer> caps);
 
     /**
      * Saves the run's end and releases its job, in one transaction. If runs are queued for the
@@ -50,6 +66,9 @@ public interface JobInstanceService {
      * claim, the claim goes to the next queued run.
      */
     QueuedEnd endQueued(Long runId, RunStatus status, String reason);
+
+    /** How many jobs of the group are running (hold a claim). */
+    int runningInGroup(String group);
 
     /** QUEUED runs that hold their job's claim, so are due to start, oldest first. */
     List<Long> queuedClaimHolders();

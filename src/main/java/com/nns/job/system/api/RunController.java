@@ -3,9 +3,12 @@ package com.nns.job.system.api;
 import com.nns.job.system.core.ActiveRuns;
 import com.nns.job.system.core.DefinitionSnapshots;
 import com.nns.job.system.core.JobRunner;
+import com.nns.job.system.core.RunStatus;
 import com.nns.job.system.core.RunControl;
 import com.nns.job.system.core.error.RunNotFoundException;
 import com.nns.job.system.db.entity.JobInstance;
+import com.nns.job.system.runlog.RunLogLine;
+import com.nns.job.system.runlog.RunLogWriter;
 import com.nns.job.system.service.JobInstanceService;
 import com.nns.job.system.service.JobTaskInstanceService;
 import com.nns.job.system.service.WriteLogService;
@@ -41,16 +44,38 @@ public class RunController {
     private final ActiveRuns activeRuns;
     private final WriteLogService writeLog;
     private final DefinitionSnapshots snapshots;
+    private final RunLogWriter runLog;
+
+    /**
+     * GET /api/runs/{id}/log: the run's lines after {@code after}, and the {@code seq} to ask after
+     * next. Follow a run by asking again with {@code after=next} until {@code finished} is true and
+     * no lines come back.
+     */
+    public record RunLog(Long runId, RunStatus status, boolean finished, List<RunLogLine> lines, int next) {
+    }
+
+    static final int MAX_LOG_LINES = 1000;
 
     public RunController(JobRunner jobRunner, JobInstanceService runs, JobTaskInstanceService tasks,
                          ActiveRuns activeRuns, WriteLogService writeLog,
-                         DefinitionSnapshots snapshots) {
+                         DefinitionSnapshots snapshots, RunLogWriter runLog) {
+        this.runLog = runLog;
         this.snapshots = snapshots;
         this.jobRunner = jobRunner;
         this.runs = runs;
         this.tasks = tasks;
         this.activeRuns = activeRuns;
         this.writeLog = writeLog;
+    }
+
+    /** The run's log lines at INFO and above, in order, from {@code after} on. */
+    @GetMapping("/api/runs/{runId}/log")
+    public RunLog log(@PathVariable Long runId, @RequestParam(defaultValue = "0") int after,
+                      @RequestParam(defaultValue = "500") int limit) {
+        JobInstance run = find(runId);
+        List<RunLogLine> lines = runLog.read(runId, Math.max(after, 0), Math.clamp(limit, 1, MAX_LOG_LINES));
+        int next = lines.isEmpty() ? Math.max(after, 0) : lines.getLast().seq();
+        return new RunLog(runId, run.getStatus(), run.getStatus().finished(), lines, next);
     }
 
     /** The run with its tasks; poll it after a 202 until its status is no longer RUNNING. */
