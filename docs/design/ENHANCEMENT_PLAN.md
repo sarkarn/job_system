@@ -424,7 +424,7 @@ Built as planned, with these differences:
 
 After the phase, outside the code: the GitHub repository is renamed `kheya`, with private vulnerability reporting on, a description and topics. Code of conduct reports go to GitHub's report abuse form (or a public issue for what isn't sensitive), so the project publishes no email address.
 
-Still open: decide whether to keep the history, then push the first release tag, `v0.1.0`.
+The repository keeps its history (decided): it had been public since 2023, so rewriting it could not recall copies already made. The first release is `v0.1.0`.
 
 **Goal:** a newcomer gets a job running in five minutes from the README alone, the docs grow with what they need, and the repository is safe and clear to publish.
 
