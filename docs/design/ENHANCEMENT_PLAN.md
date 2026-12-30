@@ -422,10 +422,9 @@ Built as planned, with these differences:
 - CI runs the Postgres tests with Testcontainers, so it needs no Postgres service container (8.7). The release workflow runs on a `v*.*.*` tag: it attaches the jar to a GitHub release and pushes `ghcr.io/<owner>/kheya` with the version, `major.minor` and `latest` tags. The code of conduct is the Contributor Covenant 2.1. `SECURITY.md` points to GitHub's private vulnerability reporting.
 - `git_key_setup` is removed (8.8). A gitleaks scan of all 22 commits found no secrets. The history still holds the author's email in every commit, and a third party's email in an old `@author` tag (removed in a later commit). The GitHub repository was already public, so that history is already published; whether the renamed repository keeps it is still open.
 
-Still open, outside the code:
-- Rename the GitHub repository to `kheya`, and turn on private vulnerability reporting in its settings.
-- Fill in the contact for code of conduct reports (`[INSERT CONTACT METHOD]` in `CODE_OF_CONDUCT.md`).
-- Decide whether to keep the history, then push the first release tag, `v0.1.0`.
+After the phase, outside the code: the GitHub repository is renamed `kheya`, with private vulnerability reporting on, a description and topics. Code of conduct reports go to GitHub's report abuse form (or a public issue for what isn't sensitive), so the project publishes no email address.
+
+Still open: decide whether to keep the history, then push the first release tag, `v0.1.0`.
 
 **Goal:** a newcomer gets a job running in five minutes from the README alone, the docs grow with what they need, and the repository is safe and clear to publish.
 

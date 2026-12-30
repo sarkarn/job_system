@@ -36,7 +36,7 @@ This Code of Conduct applies within all community spaces, and also applies when 
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the community leaders responsible for enforcement at [INSERT CONTACT METHOD]. All complaints will be reviewed and investigated promptly and fairly.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported privately through GitHub's [report abuse form](https://github.com/contact/report-abuse), which reaches GitHub's Trust and Safety team; they can act on the content and on the accounts involved. Behavior that is not sensitive to discuss in public can also be raised in an issue, so the project's maintainers can respond to it directly. All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the reporter of any incident.
 
