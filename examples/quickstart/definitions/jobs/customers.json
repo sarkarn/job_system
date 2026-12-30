@@ -1,0 +1,24 @@
+{
+  "jobName": "customers",
+  "description": "Loads the shop's customers from its API into the warehouse, one page at a time",
+  "source": {
+    "connectionRef": "shop_api",
+    "path": "/customers",
+    "recordsPath": "data",
+    "pagination": {"type": "page_number", "pageParam": "page", "totalPagesPath": "meta.total_pages"}
+  },
+  "transform": {
+    "mapping": {
+      "customer_id": {"path": "id", "transform": "int"},
+      "name": "name",
+      "email": {"path": "contact.email", "transform": ["strip", "lower"]},
+      "city": "contact.city"
+    },
+    "required": ["customer_id", "email"]
+  },
+  "destination": {
+    "connectionRef": "warehouse",
+    "table": "shop.customers",
+    "keyColumns": ["customer_id"]
+  }
+}

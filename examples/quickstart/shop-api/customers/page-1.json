@@ -1,0 +1,48 @@
+{
+  "data": [
+    {
+      "id": "1",
+      "name": "Asha Roy",
+      "contact": {
+        "email": " Asha@Example.com ",
+        "city": "Kolkata"
+      }
+    },
+    {
+      "id": "2",
+      "name": "Bilal Khan",
+      "contact": {
+        "email": " Bilal@Example.com ",
+        "city": "Dhaka"
+      }
+    },
+    {
+      "id": "3",
+      "name": "Chloe Martin",
+      "contact": {
+        "email": " Chloe@Example.com ",
+        "city": "Lyon"
+      }
+    },
+    {
+      "id": "4",
+      "name": "Dev Sen",
+      "contact": {
+        "email": " Dev@Example.com ",
+        "city": "Shantiniketan"
+      }
+    },
+    {
+      "id": "5",
+      "name": "Elena Petrova",
+      "contact": {
+        "email": " Elena@Example.com ",
+        "city": "Riga"
+      }
+    }
+  ],
+  "meta": {
+    "page": 1,
+    "total_pages": 2
+  }
+}

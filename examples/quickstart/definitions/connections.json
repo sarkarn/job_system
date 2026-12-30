@@ -1,0 +1,19 @@
+{
+  "shop_api": {
+    "type": "rest_api",
+    "description": "The quickstart's mock shop API",
+    "config": {
+      "baseUrl": "${SHOP_API_URL:http://localhost:8081}",
+      "timeoutSeconds": 10
+    }
+  },
+  "warehouse": {
+    "type": "postgres",
+    "description": "The shop database the sample job loads into",
+    "config": {
+      "jdbcUrl": "${SHOP_DB_URL:jdbc:postgresql://localhost:5434/shop}",
+      "username": "shop",
+      "password": {"secret": "shop-db-password"}
+    }
+  }
+}

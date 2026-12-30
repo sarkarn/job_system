@@ -1,0 +1,5 @@
+{
+  "jobName": "customers",
+  "source": {"connectionRef": "shop_api", "path": "/customers"},
+  "destination": {"connectionRef": "warehouse", "table": "shop.customers", "keyColumns": ["id"]}
+}

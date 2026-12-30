@@ -1,0 +1,5 @@
+{
+  "jobName": "HelloJob",
+  "description": "Sample Java job: ten tasks that each log a line",
+  "factory": "helloJobFactory"
+}

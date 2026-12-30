@@ -1,6 +1,6 @@
 {
-  "jobName": "TestJob",
+  "jobName": "HelloJob",
   "description": "Sample Java job: ten tasks that each log a line",
   "enabled": true,
-  "factory": "testJobFactory"
+  "factory": "helloJobFactory"
 }

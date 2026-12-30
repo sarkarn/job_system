@@ -1,0 +1,4 @@
+{
+  "shop_api": {"type": "rest_api", "config": {"baseUrl": "https://shop.example.com"}},
+  "warehouse": {"type": "postgres", "config": {"jdbcUrl": "jdbc:postgresql://localhost:5432/warehouse", "username": "etl", "password": {"secret": "warehouse-password"}}}
+}

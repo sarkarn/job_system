@@ -1,19 +1,53 @@
-# Local PostgreSQL for the job system: docker compose up -d
+# Kheya quickstart: docker compose up --build
+#   postgres  Kheya's own database (runs, logs, audit), plus a "shop" database the sample job loads into
+#   shop-api  a small mock REST API with sample customers, so the quickstart works offline
+#   kheya     the app, with the sample definitions in examples/quickstart/definitions
+# For development with ./gradlew bootRun, start only the database: docker compose up -d postgres
 services:
   postgres:
     image: postgres:17
     environment:
-      POSTGRES_DB: jobsystem
-      POSTGRES_USER: jobsystem
-      POSTGRES_PASSWORD: jobsystem   # local development only
+      POSTGRES_DB: kheya
+      POSTGRES_USER: kheya
+      POSTGRES_PASSWORD: kheya   # local use only
     ports:
-      - "5434:5432"
+      - "127.0.0.1:5434:5432"
     volumes:
-      - jobsystem-pg:/var/lib/postgresql/data
+      - kheya-pg:/var/lib/postgresql/data
+      - ./examples/quickstart/postgres-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U jobsystem -d jobsystem"]
+      test: ["CMD-SHELL", "pg_isready -U kheya -d kheya"]
       interval: 5s
       retries: 10
 
+  shop-api:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./examples/quickstart/shop-api/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./examples/quickstart/shop-api/customers:/usr/share/nginx/html/customers:ro
+    ports:
+      - "127.0.0.1:8081:80"
+
+  kheya:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+      shop-api:
+        condition: service_started
+    environment:
+      KHEYA_DB_URL: jdbc:postgresql://postgres:5432/kheya
+      KHEYA_DB_USERNAME: kheya
+      KHEYA_DB_PASSWORD: kheya
+      # "local" leaves the API open, for the quickstart only; anywhere else set KHEYA_API_KEYS.
+      KHEYA_ENVIRONMENT: local
+      SHOP_API_URL: http://shop-api
+      SHOP_DB_URL: jdbc:postgresql://postgres:5432/shop
+      SECRET_SHOP_DB_PASSWORD: shop   # the warehouse connection's {"secret": "shop-db-password"}
+    volumes:
+      - ./examples/quickstart/definitions:/definitions:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+
 volumes:
-  jobsystem-pg:
+  kheya-pg:
