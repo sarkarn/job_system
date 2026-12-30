@@ -9,12 +9,13 @@ import java.util.regex.Pattern;
 /**
  * A job started when a run ends (onSuccess, onPartial, onFailure): written as its name, or as
  * {@code {"job": "load_marts", "parameters": {"region": "{{param.region}}"}}} to pass parameters.
- * {@code {{param.name}}} takes the ending run's parameter: alone, the value keeps its type; inside
- * other text, it is written as text.
+ * {@code {{param.name}}} takes the ending run's parameter, and {@code {{upstream.key}}} one of its
+ * outputs (see {@link RunOutputs}): alone, the value keeps its type; inside other text, it is
+ * written as text. An output the run did not set is null alone, and empty inside text.
  */
 public record ChainTarget(String job, Map<String, Object> parameters) {
 
-    private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{param\\.([A-Za-z][A-Za-z0-9_]*)}}");
+    private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{(param|upstream)\\.([A-Za-z][A-Za-z0-9_]*)}}");
 
     public ChainTarget {
         if (job == null || job.isBlank()) {
@@ -57,7 +58,9 @@ public record ChainTarget(String job, Map<String, Object> parameters) {
             if (value instanceof String text) {
                 Matcher matcher = PLACEHOLDER.matcher(text);
                 while (matcher.find()) {
-                    names.add(matcher.group(1));
+                    if ("param".equals(matcher.group(1))) {
+                        names.add(matcher.group(2));
+                    }
                 }
             }
         }
@@ -66,19 +69,30 @@ public record ChainTarget(String job, Map<String, Object> parameters) {
 
     /** The parameters to start the target with, {@code {{param.x}}} taken from the ending run's. */
     public Map<String, Object> parametersFor(Map<String, Object> runParameters) {
-        Map<String, Object> source = runParameters == null ? Map.of() : runParameters;
+        return parametersFor(runParameters, Map.of());
+    }
+
+    /**
+     * The parameters to start the target with: {@code {{param.x}}} taken from the ending run's
+     * parameters, {@code {{upstream.x}}} from its outputs.
+     */
+    public Map<String, Object> parametersFor(Map<String, Object> runParameters, Map<String, Object> runOutputs) {
+        Map<String, Object> params = runParameters == null ? Map.of() : runParameters;
+        Map<String, Object> outputs = runOutputs == null ? Map.of() : runOutputs;
+        java.util.function.Function<Matcher, Object> source = m -> ("param".equals(m.group(1)) ? params : outputs)
+                .get(m.group(2));
         Map<String, Object> resolved = new LinkedHashMap<>();
         parameters.forEach((name, value) -> {
             if (value instanceof String text) {
                 Matcher whole = PLACEHOLDER.matcher(text);
                 if (whole.matches()) {
-                    resolved.put(name, source.get(whole.group(1)));
+                    resolved.put(name, source.apply(whole));
                     return;
                 }
                 Matcher matcher = PLACEHOLDER.matcher(text);
                 StringBuilder out = new StringBuilder();
                 while (matcher.find()) {
-                    Object replacement = source.get(matcher.group(1));
+                    Object replacement = source.apply(matcher);
                     matcher.appendReplacement(out, Matcher.quoteReplacement(replacement == null ? "" : replacement.toString()));
                 }
                 matcher.appendTail(out);

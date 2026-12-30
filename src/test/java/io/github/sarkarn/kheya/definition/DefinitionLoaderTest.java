@@ -223,4 +223,47 @@ class DefinitionLoaderTest {
                         p -> assertThat(p).isEqualTo("jobs/jobs.json (job 'ParamInTable'): destination.table:"
                                 + " {{param.x}} is not allowed here (a postgres connection takes none)")));
     }
+
+    @Test
+    void callAndSqlJobs_loadWithTheirConnection_andFixedDelayAndAlertSettings() {
+        DefinitionLoader.Loaded loaded = loadAll("phase9", "local");
+
+        assertThat(loaded.pipelineJobs()).isEmpty();
+        DefinitionLoader.JavaJob close = loaded.javaJobs().getFirst();
+        assertThat(close.definition().kind()).isEqualTo(JavaJobDefinition.HTTP_CALL);
+        assertThat(close.connection().name()).isEqualTo("shop_api");
+        assertThat(close.definition().call().method()).isEqualTo("POST");
+        assertThat(close.definition().call().expects(202)).isTrue();
+        assertThat(close.definition().call().expects(204)).isFalse();
+        assertThat(close.definition().performance().maxAttempts()).isEqualTo(2);
+        assertThat(close.definition().schedule().delay()).isEqualTo(java.time.Duration.ofMinutes(10));
+        assertThat(close.definition().notification().alertAfter()).isEqualTo(3);
+        assertThat(close.definition().notification().throttles()).isTrue();
+
+        DefinitionLoader.JavaJob refresh = loaded.javaJobs().get(1);
+        assertThat(refresh.definition().kind()).isEqualTo(JavaJobDefinition.SQL);
+        assertThat(refresh.connection().type()).isEqualTo("postgres");
+        // The cast stays, the comment is left alone, :asOf becomes a bind value.
+        assertThat(refresh.definition().sql().parsed().jdbc())
+                .isEqualTo("CALL refresh_marts(?::date) -- :notAParameter");
+        assertThat(refresh.definition().sql().parsed().names()).containsExactly("asOf");
+        assertThat(refresh.definition().performance().maxAttempts()).as("default").isEqualTo(4);
+    }
+
+    @Test
+    void badCallSqlScheduleAndAlertSettings_areReported() {
+        assertThatThrownBy(() -> loadAll("phase9_invalid", "local"))
+                .isInstanceOfSatisfying(DefinitionException.class, ex -> assertThat(ex.problems()).satisfiesExactlyInAnyOrder(
+                        p -> assertThat(p).contains("'a_call_to_postgres'")
+                                .contains("call.connection: connection 'warehouse' is of type 'postgres'"),
+                        p -> assertThat(p).contains("'b_undeclared_sql_param'")
+                                .contains(":name names undeclared parameter(s) [cutoff]"),
+                        p -> assertThat(p).contains("'c_two_kinds'").contains("more than one of factory, call and sql"),
+                        p -> assertThat(p).contains("'d_paging_on_call'").contains("[pageSize] apply only to pipeline jobs"),
+                        p -> assertThat(p).contains("'e_template_in_sql'").contains("{{...}} is not allowed in SQL"),
+                        p -> assertThat(p).contains("'f_fixed_delay_catch_up'").contains("not to fixedDelay"),
+                        p -> assertThat(p).contains("'g_bad_alert_after'").contains("alertAfter must be at least 1"),
+                        p -> assertThat(p).contains("'h_undeclared_path_param'")
+                                .contains("call.path: {{param.x}} names undeclared parameter(s) [asOf]")));
+    }
 }

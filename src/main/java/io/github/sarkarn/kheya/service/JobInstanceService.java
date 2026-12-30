@@ -89,6 +89,15 @@ public interface JobInstanceService {
 
     Optional<JobInstance> findById(Long id);
 
+    /** The job's run started by the API request with this Idempotency-Key. */
+    Optional<JobInstance> findByRequestKey(String jobName, String requestKey);
+
+    /**
+     * When the job's latest finished run ended, dry runs and replays left out; empty if it has none.
+     * Fixed-delay schedules count from it.
+     */
+    Optional<Instant> lastEndTime(String jobName);
+
     /** The job's most recent run, dry runs and queued runs that ended without starting left out. */
     Optional<JobInstance> findLatestRun(String jobName);
 

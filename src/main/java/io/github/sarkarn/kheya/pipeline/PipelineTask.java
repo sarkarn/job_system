@@ -189,6 +189,13 @@ public class PipelineTask extends Task {
                 options.dryRun() ? "would load" : "loaded", progress.loaded, progress.failed, progress.skipped,
                 incremental == null ? "" : ", watermark " + progress.startWatermark + " -> "
                         + (newWatermark == null ? "unchanged (dry run)" : newWatermark));
+        output("recordsRead", progress.read);
+        output("recordsLoaded", progress.loaded);
+        output("recordsFailed", progress.failed);
+        output("pages", progress.pages);
+        if (newWatermark != null) {
+            output("watermark", newWatermark);
+        }
         return new JobTaskResult(progress.read, progress.loaded, progress.failed, progress.pages, newWatermark);
     }
 

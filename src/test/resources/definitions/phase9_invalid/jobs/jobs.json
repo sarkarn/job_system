@@ -1,0 +1,14 @@
+{
+  "jobs": [
+    {"jobName": "a_call_to_postgres", "call": {"connection": "warehouse", "path": "/x"}},
+    {"jobName": "b_undeclared_sql_param", "sql": {"connection": "warehouse", "statement": "DELETE FROM t WHERE day < :cutoff"}},
+    {"jobName": "c_two_kinds", "factory": "helloJobFactory", "sql": {"connection": "warehouse", "statement": "SELECT 1"}},
+    {"jobName": "d_paging_on_call", "call": {"connection": "shop_api"}, "performance": {"pageSize": 10}},
+    {"jobName": "e_template_in_sql", "sql": {"connection": "warehouse", "statement": "DELETE FROM {{param.table}}"}},
+    {"jobName": "f_fixed_delay_catch_up", "factory": "helloJobFactory",
+     "schedule": {"fixedDelay": "PT10M", "catchUp": true, "enabledEnvironments": ["local"]}},
+    {"jobName": "g_bad_alert_after", "factory": "helloJobFactory",
+     "notification": {"to": ["owners@example.com"], "alertAfter": 0}},
+    {"jobName": "h_undeclared_path_param", "call": {"connection": "shop_api", "path": "/days/{{param.asOf}}"}}
+  ]
+}

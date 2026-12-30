@@ -67,9 +67,15 @@ final class RestClient implements AutoCloseable {
      * @throws RetryableException if the request failed on the way or the answer is 408, 429 or 5xx
      */
     HttpResponse<String> send(HttpRequest request, String what) throws InterruptedException {
-        HttpResponse<String> response;
+        return send(request, what, HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** As {@link #send(HttpRequest, String)}, reading the body with {@code body} (discarding it, say). */
+    <T> HttpResponse<T> send(HttpRequest request, String what, HttpResponse.BodyHandler<T> body)
+            throws InterruptedException {
+        HttpResponse<T> response;
         try {
-            response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            response = http.send(request, body);
         } catch (IOException ex) {
             throw new RetryableException(describe() + ": " + what + " failed: " + ex, ex);
         }

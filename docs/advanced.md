@@ -3,10 +3,13 @@
 Everything beyond the basics: custom code in pipelines, scheduling and run control in depth, access control, and running several copies. Read [Concepts](concepts.md) first. Every field and setting is also in the [Reference](reference.md).
 
 - [Custom logic](#custom-logic): record hooks, job-specific handlers, custom connectors
+- [HTTP call and SQL jobs](#http-call-and-sql-jobs): one request or one statement, no code
 - [Files and REST destinations](#files-and-rest-destinations)
 - [Schedules and notifications](#schedules-and-notifications)
 - [Run control](#run-control): time limits, queueing, chains
 - [Run parameters](#run-parameters)
+- [Run outputs](#run-outputs)
+- [Calling Kheya from an orchestrator](#calling-kheya-from-an-orchestrator): idempotent starts, waiting, an Airflow DAG
 - [Job groups](#job-groups)
 - [Pausing](#pausing)
 - [Progress and run logs](#progress-and-run-logs)
@@ -289,6 +292,37 @@ To add `job_types.json` defaults for jobs that use the new type, add an entry su
 
 ---
 
+## HTTP call and SQL jobs
+
+Some jobs are one request or one statement: close the day in a billing system, refresh a set of marts. They need no pipeline and no Java.
+
+```json
+{"jobName": "close_day",
+ "parameters": {"asOf": {"type": "date", "required": true}},
+ "call": {"connection": "billing_api", "method": "POST", "path": "/days/{{param.asOf}}/close",
+          "body": {"asOf": "{{param.asOf}}"}, "expectStatus": [200, 202]},
+ "performance": {"maxAttempts": 3, "rateLimitPerMinute": 60}}
+```
+
+- `call` makes one request to a `rest_api` connection, with its `baseUrl`, headers and authentication. `method` is `GET` (the default), `POST`, `PUT`, `PATCH` or `DELETE`; `params` adds query parameters, `headers` adds headers, `body` is sent as JSON. `{{param.x}}` works in `path`, `params`, `headers` and `body`; in the path, a value is encoded as one segment.
+- `expectStatus` lists the statuses that mean success (default: any 2xx). Any other status fails the run, with the status, the method and the path as written in the file, such as `POST /days/{{param.asOf}}/close returned HTTP 409`. Neither the response body nor parameter values are quoted. Network errors, 408, 429 and 5xx are retried as `performance` says (`maxAttempts` 4 by default, so set `maxAttempts: 1` for a call that must never be sent twice), and they count against the connection's [circuit breaker](#circuit-breakers).
+- The run's [outputs](#run-outputs) are `statusCode` and `durationMs`.
+
+```json
+{"jobName": "refresh_marts",
+ "parameters": {"asOf": {"type": "date", "required": true}},
+ "sql": {"connection": "warehouse", "statement": "CALL refresh_marts(:asOf::date)", "timeoutSeconds": 600}}
+```
+
+- `sql` runs one statement on a `postgres` connection, in one transaction, cancelled after `timeoutSeconds` (default 300). Cancelling the run cancels the statement in the database too.
+- `:name` is a run parameter. It is passed to the driver as a bind value, never written into the SQL, so a value cannot change the statement. `::` casts, quoted text and comments are left alone. `{{param.x}}` and `?` are refused in the statement.
+- The run's outputs are `rowsAffected` and `durationMs`.
+- An error names its SQLState and error class, such as `SQLState 23505 (PSQLException)`, never the driver's message, which can quote values. Connection problems, deadlocks and serialization failures are retried as `performance` says; the transaction was rolled back, so the statement runs again whole.
+
+Both kinds take `performance` with `maxAttempts`, `backoffSeconds`, `jitter`, `maxDelaySeconds` and `rateLimitPerMinute` (the paging fields are refused), and every other job field: schedule, notification, chains, group, parameters. They take parameters but no dry run, watermark, resume or replay. Their type in the API is `HTTP_CALL` or `SQL`.
+
+---
+
 ## Files and REST destinations
 
 ```json
@@ -336,15 +370,19 @@ To add `job_types.json` defaults for jobs that use the new type, add an entry su
   "notification": {"on": ["PARTIAL", "FAILED"], "to": ["data-owners@example.com"], "subject": "Customer load",
                    "webhooks": [{"url": "https://hooks.example.com/jobs",
                                  "on": ["FAILED", "LAUNCH_FAILED"],
-                                 "headers": {"Authorization": {"secret": "hook-token"}}}]}
+                                 "headers": {"Authorization": {"secret": "hook-token"}}}],
+                   "alertAfter": 3, "quietFor": "PT6H"}
 }
 ```
+
+- Instead of `cron`, `"schedule": {"fixedDelay": "PT10M", "enabledEnvironments": ["prod"]}` starts the next run ten minutes after the job's previous run ended, whatever started it, so runs never overlap. The first run starts that long after startup. With several nodes, one of them starts it, through the usual job claim. `timeZone`, `catchUp` and `catchUpWindow` don't apply and are refused. The delay is at least `PT1S`.
 
 - `cron` is Spring cron (second minute hour day month weekday), read in `timeZone` (an IANA name; default `UTC`), so `0 0 2 * * *` in `Europe/London` follows summer time. The job runs on its schedule only in `enabledEnvironments`, and not at all with `"enabled": false` (it can still be started through the API).
 - With `"catchUp": true`, a slot missed while the application was down is run once when it starts (or when the definitions are reloaded), as a `CATCH_UP` run, if the latest slot within `catchUpWindow` (an ISO-8601 duration; default `P1D`) has no run that was going at that time or started since (dry runs and replays don't count). Several missed slots give one run. A job that has never run is not caught up, so a new job starts at its next slot.
 - Scheduled and catch-up runs record their slot in `scheduledFor`.
 - `notification.on` defaults to `PARTIAL` and `FAILED`; `subject` defaults to the job name. `to` may be left out when there are webhooks.
-- A webhook gets a JSON `POST` for each event in its `on`: `STARTED`, `SUCCEEDED`, `PARTIAL`, `FAILED`, `CANCELLED`, or `LAUNCH_FAILED` (a scheduled, catch-up or chained start that could not happen). The default is `PARTIAL`, `FAILED` and `LAUNCH_FAILED`. The body holds `event` (as named in `on`), `jobName`, `runId`, `status`, `trigger`, `environment`, start and end time, `durationMs`, record counts, `failureReason`, `triggeredByRunId`, `scheduledFor` and `runUrl`. A header value is text or a secret reference.
+- A webhook gets a JSON `POST` for each event in its `on`: `STARTED`, `SUCCEEDED`, `PARTIAL`, `FAILED`, `CANCELLED`, `LAUNCH_FAILED` (a scheduled, catch-up or chained start that could not happen) or `RECOVERED` (below). The default is `PARTIAL`, `FAILED` and `LAUNCH_FAILED`. The body holds `event` (as named in `on`), `jobName`, `runId`, `status`, `trigger`, `environment`, start and end time, `durationMs`, record counts, `failureReason`, `outputs`, `triggeredByRunId`, `scheduledFor` and `runUrl`. A header value is text or a secret reference.
+- **Alert thresholds.** A job that fails now and then needn't wake anyone each time. `alertAfter` (default 1) sends the `FAILED` or `PARTIAL` message only once that many runs in a row have ended `FAILED` or `PARTIAL` (dry runs, replays and cancelled runs don't count). A status no channel takes sends nothing and doesn't start the quiet time. `quietFor` (an ISO-8601 duration, default none) sends no other failure message for that long after one. Both apply to email and webhooks; other events are sent as listed. After a failure message, the job's next `SUCCEEDED` run sends one `RECOVERED`: to channels that list `RECOVERED`, and, when the job sets `alertAfter` or `quietFor`, to every channel that gets failure messages. The time of the last alert is kept per job in `JOB_ALERT`, so every node agrees. With `alertAfter: 3` and `quietFor: PT6H`, the first two failures send nothing, the third sends `FAILED`, a fourth within six hours sends nothing, and the next success sends `RECOVERED`.
 
 A schedule that fires while the job is still running is skipped with a warning (or queued, if the job queues). `KHEYA_SCHEDULING_ENABLED=false` turns all schedules off.
 Notifications are sent by email when `SPRING_MAIL_HOST` is set (with `SPRING_MAIL_PORT`, `SPRING_MAIL_USERNAME`, `SPRING_MAIL_PASSWORD`, and `KHEYA_MAIL_FROM` for the sender), and only logged otherwise. Failed records are attached as CSV: page, stage, record key and error, never source data. Dry runs don't notify. A notification that cannot be sent is logged and does not change the run.
@@ -379,6 +417,84 @@ Webhooks are sent in the background. A request that fails with a network error, 
 - A chain can pass values: `"onSuccess": [{"job": "load_marts", "parameters": {"region": "{{param.region}}", "asOf": "2026-01-31"}}]`. A chain must give every parameter its target requires; both are checked when definitions load.
 - Pipeline jobs use `{{param.name}}` in a REST source or destination's `path`, `params`, `headers` and `body`, and in a file source's `path`, never in SQL options such as `table`. A value in a REST `path` is encoded as one path segment, so it cannot change the endpoint. A value in a file `path` may not hold `/`, `\`, `..` or a glob character; such a run fails. Java jobs read `RunContext.parameters()`.
 - Parameters are stored and shown by the API: never put secrets in them.
+
+---
+
+## Run outputs
+
+A run can leave a few results behind: a row count, a date it processed up to, a status code. They are shown with the run, sent with webhooks, and passed on by chains.
+
+```java
+@Override
+public JobTaskResult execute() {
+    int rows = archiveOldOrders();
+    output("rowCount", rows);   // in a Task; RunContext.output(...) does the same
+    return new JobTaskResult();
+}
+```
+
+- Outputs are a small JSON object on the run (`JOB_INSTANCE.outputs`): at most 50 keys and 4 KB, each value a string, number or boolean. Setting a key again replaces its value. A key or value that breaks the limits fails the task. Outputs are for results, never for record data.
+- A pipeline run outputs `recordsRead`, `recordsLoaded`, `recordsFailed`, `pages` and, if it moved it, `watermark`. An HTTP call job outputs `statusCode` and `durationMs`, a SQL job `rowsAffected` and `durationMs`.
+- `GET /api/v1/runs/{id}` shows them as `outputs` once the run has ended, also for a failed run (what was set before it failed).
+- A chain passes them on with `{{upstream.key}}`, as it passes parameters with `{{param.name}}`: `"onSuccess": [{"job": "publish", "parameters": {"rows": "{{upstream.rowCount}}"}}]`. Alone, the value keeps its type; inside other text, it is written as text. An output the run did not set is passed as nothing, so the target's own checks decide (a required parameter fails the start).
+
+---
+
+## Calling Kheya from an orchestrator
+
+An orchestrator such as Airflow decides *when* and *in what order*; Kheya runs the job. Three things make that safe:
+
+- **Idempotent starts.** Send an `Idempotency-Key` header with `POST /api/v1/jobs/{jobName}/runs` (1 to 200 printable characters, such as the orchestrator's task instance id). A repeat with the same key answers **200** with the run the first request started, instead of starting another, so a retry after a timeout never starts the job twice. The same key with other parameters or a different `dryRun` is **422**. The key is stored on the run (unique per job) and kept as long as the run.
+- **Waiting for the end.** `GET /api/v1/runs/{id}?waitFor=PT30S` answers as soon as the run ends, or when the wait is over, whichever comes first; at most `PT60S`. The request waits without holding a server thread, and looks at the database each second, so it works whichever node runs the job. Check `status` in the answer: it may still be `RUNNING` or `QUEUED`. At most 200 requests wait at once on each node; past that, a request answers at once.
+- **Outputs.** The answer holds the run's [outputs](#run-outputs) for the next step to use.
+
+An Airflow DAG that starts a job and waits for it, with the HTTP provider (a connection `kheya` whose host is Kheya's URL and whose extra holds `{"X-API-Key": "..."}`):
+
+```python
+from airflow import DAG
+from airflow.exceptions import AirflowException
+from airflow.providers.http.operators.http import HttpOperator
+from airflow.providers.http.sensors.http import HttpSensor
+import json, pendulum
+
+
+def run_ended_well(response):
+    run = response.json()
+    if run["status"] in ("FAILED", "CANCELLED"):
+        raise AirflowException(f"Run {run['runId']} ended {run['status']}: {run.get('failureReason')}")
+    return run["status"] in ("SUCCEEDED", "PARTIAL")
+
+
+with DAG("close_day", start_date=pendulum.datetime(2026, 1, 1), schedule="0 2 * * *", catchup=False) as dag:
+    start = HttpOperator(
+        task_id="start",
+        http_conn_id="kheya",
+        method="POST",
+        endpoint="/api/v1/jobs/close_day/runs",
+        headers={"Content-Type": "application/json",
+                 # Same key on every retry of this task: a retry gets the same run.
+                 "Idempotency-Key": "{{ dag.dag_id }}-{{ ds }}"},
+        data=json.dumps({"parameters": {"asOf": "{{ ds }}"}}),
+        response_check=lambda r: r.status_code in (200, 202),
+        response_filter=lambda r: r.json()["runId"],
+    )
+
+    finished = HttpSensor(
+        task_id="finished",
+        http_conn_id="kheya",
+        method="GET",
+        endpoint="/api/v1/runs/{{ ti.xcom_pull(task_ids='start') }}",
+        request_params={"waitFor": "PT30S"},
+        response_check=run_ended_well,
+        poke_interval=5,
+        timeout=6 * 60 * 60,
+        mode="reschedule",
+    )
+
+    start >> finished
+```
+
+Each poke waits up to 30 seconds inside Kheya, so the sensor sees the end within moments without polling hard. A `FAILED` or `CANCELLED` run fails the sensor at once, with the run's `failureReason`.
 
 ---
 

@@ -1,0 +1,20 @@
+{
+  "jobs": [
+    {"jobName": "CloseDay",
+     "parameters": {"asOf": {"type": "string", "required": true}},
+     "call": {"connection": "billing_api", "method": "POST", "path": "/days/{{param.asOf}}/close",
+              "body": {"asOf": "{{param.asOf}}", "final": true}, "expectStatus": [200, 202]}},
+    {"jobName": "BrokenCall",
+     "call": {"connection": "billing_api", "path": "/broken"},
+     "performance": {"maxAttempts": 1}},
+    {"jobName": "Counter", "factory": "counterJob",
+     "onSuccess": [{"job": "Receiver", "parameters": {"rows": "{{upstream.rowCount}}", "label": "rows={{upstream.rowCount}}"}}]},
+    {"jobName": "Receiver", "factory": "receiverJob",
+     "parameters": {"rows": {"type": "int", "required": true}, "label": {"type": "string", "default": "none"}}},
+    {"jobName": "Flaky", "factory": "flakyJob",
+     "notification": {"webhooks": [{"url": "${phase9.api-url}/hook"}], "alertAfter": 3, "quietFor": "PT6H"}},
+    {"jobName": "Waiter", "factory": "waiterJob"},
+    {"jobName": "Idempotent", "factory": "receiverJob",
+     "parameters": {"rows": {"type": "int", "default": 1}, "label": {"type": "string", "default": "none"}}}
+  ]
+}

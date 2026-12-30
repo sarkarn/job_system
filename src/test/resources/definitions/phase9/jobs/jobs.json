@@ -1,0 +1,15 @@
+{
+  "jobs": [
+    {"jobName": "close_day",
+     "parameters": {"asOf": {"type": "date", "default": "2026-01-31"}},
+     "call": {"connection": "shop_api", "method": "post", "path": "/days/{{param.asOf}}/close",
+              "body": {"asOf": "{{param.asOf}}"}, "expectStatus": [200, 202]},
+     "performance": {"maxAttempts": 2, "rateLimitPerMinute": 30},
+     "schedule": {"fixedDelay": "PT10M", "enabledEnvironments": ["local"]},
+     "notification": {"to": ["owners@example.com"], "alertAfter": 3, "quietFor": "PT6H"}},
+    {"jobName": "refresh_marts",
+     "parameters": {"asOf": {"type": "date", "required": true}},
+     "sql": {"connection": "warehouse", "statement": "CALL refresh_marts(:asOf::date) -- :notAParameter",
+             "timeoutSeconds": 600}}
+  ]
+}

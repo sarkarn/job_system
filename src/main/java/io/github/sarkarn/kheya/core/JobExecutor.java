@@ -75,6 +75,8 @@ public class JobExecutor {
     private String definitionHash;
     /** The queued run this run's end handed the job to. */
     private Long handedTo;
+    /** What the run's tasks output; saved with the run's end. */
+    private final RunOutputs outputs = new RunOutputs();
 
     JobExecutor(String jobName, JobFactory jobFactory, RunTrigger trigger, RunOptions options, Dependencies deps) {
         this(jobName, jobFactory, trigger, options, RunOrigin.NONE, deps);
@@ -134,6 +136,7 @@ public class JobExecutor {
         jobInstance.setScheduledFor(origin.scheduledFor());
         jobInstance.setTriggeredByRunId(origin.triggeredByRunId());
         jobInstance.setStartedBy(startedBy());
+        jobInstance.setRequestKey(origin.requestKey());
         jobInstance.setParameters(RunParameters.write(options.parameters()));
         JobGroup group = jobFactory.group();
         jobInstance.setGroupName(group == null ? null : group.name());
@@ -207,7 +210,7 @@ public class JobExecutor {
         JobOutcome outcome = new JobOutcome();
         outcome.jobFailed(reason, null);
         try {
-            handedTo = lifeCycle.onFinish(outcome).orElse(null);
+            handedTo = finish(outcome);
         } finally {
             deps.activeRuns().remove(control.runId());
         }
@@ -263,14 +266,20 @@ public class JobExecutor {
             outcome.jobFailed(ErrorMessages.describe(ex), ex);
         } catch (Error err) {
             outcome.jobFailed(ErrorMessages.describe(err), err);
-            handedTo = lifeCycle.onFinish(outcome).orElse(null);
+            handedTo = finish(outcome);
             throw err;
         }
         if (control.isCancelled()) {
             outcome.cancelled(control.cancelReason());
         }
         Thread.interrupted(); // a late cancel must not break saving the run's end
-        handedTo = lifeCycle.onFinish(outcome).orElse(null);
+        handedTo = finish(outcome);
+    }
+
+    /** Saves the run's end, with its outputs. @return the queued run the job was handed to */
+    private Long finish(JobOutcome outcome) {
+        jobInstance.setOutputs(outputs.toJson());
+        return lifeCycle.onFinish(outcome).orElse(null);
     }
 
     private void runTasks(JobOutcome outcome) throws Exception {
@@ -286,11 +295,12 @@ public class JobExecutor {
         RetryPolicy retryPolicy = jobPolicy != null ? jobPolicy : deps.defaultRetryPolicy();
         Consumer<Exception> onRetry = error -> notifyListeners(listener -> listener.retrying(jobName, error));
         List<Task> tasks = jobFactory.createTasks(new RunContext(control.runId(), jobName, options,
-                jobInstance.getScheduledFor()));
+                jobInstance.getScheduledFor(), outputs));
         List<JobTaskExecutor> runners = new ArrayList<>(tasks.size());
         List<Future<JobTaskResult>> futures = new ArrayList<>(tasks.size());
         try {
             for (Task task : tasks) {
+                task.setRunOutputs(outputs);
                 JobTaskExecutor taskRunner = new JobTaskExecutor(task, control, retryPolicy,
                         deps.sleeper(), onRetry, deps.jobTaskInstanceService());
                 runners.add(taskRunner);

@@ -57,8 +57,8 @@ In any string, `${NAME}` is filled from an environment variable or Spring proper
 | `errorHandling.watermarkPolicy` | | `hold_on_failure` | or `advance_past_failures` |
 | `tracking.writeLogScope` | | `batch` | `none`, `batch` or `record` |
 | `tracking.logPayloads` | | `false` | Needed for replay |
-| `schedule` | | | `cron`, `timeZone` (`UTC`), `enabled`, `enabledEnvironments`, `catchUp` (`false`), `catchUpWindow` (`P1D`) |
-| `notification` | | group's | `on`, `to`, `subject`, `webhooks` (`url`, `on`, `headers`) |
+| `schedule` | | | `cron`, `timeZone` (`UTC`), `enabled`, `enabledEnvironments`, `catchUp` (`false`), `catchUpWindow` (`P1D`); or `fixedDelay` (ISO-8601, at least `PT1S`) instead of `cron`, without `timeZone` and `catchUp` |
+| `notification` | | group's | `on`, `to`, `subject`, `webhooks` (`url`, `on`, `headers`), `alertAfter` (1), `quietFor` (none). Events: run statuses, `STARTED` and `LAUNCH_FAILED` (webhooks only), `RECOVERED` |
 | `group` | | | A key in `groups.json` |
 | `parameters` | | | name → `type`, `required` or `default`, `allowed`, `description` |
 | `timeoutMinutes` | | `kheya.runs.max-duration` | At least 1 |
@@ -66,7 +66,19 @@ In any string, `${NAME}` is filled from an environment variable or Spring proper
 | `queueLimit` | | 1 | Only with `"onOverlap": "queue"` |
 | `onSuccess` / `onPartial` / `onFailure` | | `[]` | Job names to start after the run |
 
-A Java job's file takes `jobName`, `description`, `enabled`, `factory` (required), `schedule`, `notification`, `timeoutMinutes`, `onOverlap`, `queueLimit`, `onSuccess`, `onPartial`, `onFailure`, `group` and `parameters`.
+A Java job's file takes `jobName`, `description`, `enabled`, `factory` (required), `schedule`, `notification`, `timeoutMinutes`, `onOverlap`, `queueLimit`, `onSuccess`, `onPartial`, `onFailure`, `group` and `parameters`. HTTP call and SQL jobs take the same fields, with `call` or `sql` in place of `factory`, and `performance`:
+
+| Field | Required | Default | Notes |
+|---|---|---|---|
+| `call.connection` | yes | | A `rest_api` connection |
+| `call.method` | | `GET` | `GET`, `POST`, `PUT`, `PATCH` or `DELETE` |
+| `call.path` | | `/` | Under the connection's `baseUrl`; `{{param.x}}` is encoded as one segment |
+| `call.params`, `call.headers`, `call.body` | | | Query parameters, headers (text), JSON body; may use `{{param.x}}` |
+| `call.expectStatus` | | any 2xx | A list of statuses |
+| `sql.connection` | yes | | A `postgres` connection |
+| `sql.statement` | yes | | One statement; `:name` binds a run parameter. No `{{...}}` and no `?` |
+| `sql.timeoutSeconds` | | 300 | |
+| `performance.maxAttempts`, `backoffSeconds`, `jitter`, `maxDelaySeconds`, `rateLimitPerMinute` | | as for pipelines | Retries of the request or statement; the paging fields are refused |
 
 ## Connections
 
@@ -172,10 +184,11 @@ Every endpoint is under `/api/v1` and needs an `X-API-Key` header outside `local
 | `GET /api/v1/jobs/{jobName}/validate` | Reads the definitions from disk again and lists what would stop this job loading at the next restart |
 | `GET /api/v1/jobs/{jobName}/runs?limit=20` | The job's latest runs, newest first |
 | `GET /api/v1/jobs/{jobName}/stats?last=50` | Figures over the job's last finished runs: runs by status, success rate, average and 95th percentile duration, average records, when it last succeeded. Replays are left out, and dry runs too unless `includeDryRuns=true` |
-| `POST /api/v1/jobs/{jobName}/runs` | Starts a run (202); the body may hold `overrides` and `parameters` |
+| `POST /api/v1/jobs/{jobName}/runs` | Starts a run (202); the body may hold `overrides` and `parameters`. With an `Idempotency-Key` header, a repeat answers 200 with the run the key started |
 | `POST /api/v1/jobs/{jobName}/pause`, `/resume` | Pauses or resumes the job's schedule; the body may hold a `reason` |
 | `GET /api/v1/scheduler`, `POST /api/v1/scheduler/pause`, `/resume` | The same for every job |
-| `GET /api/v1/runs/{id}` | A run and its tasks, its `parameters`, who started it (`startedBy`), its `progress`, the run that started it (`triggeredByRunId`), the runs it started (`triggeredRuns`) and its schedule slot (`scheduledFor`) |
+| `GET /api/v1/runs/{id}` | A run and its tasks, its `parameters`, its `outputs`, who started it (`startedBy`), its `progress`, the run that started it (`triggeredByRunId`), the runs it started (`triggeredRuns`) and its schedule slot (`scheduledFor`) |
+| `GET /api/v1/runs/{id}?waitFor=PT30S` | The same, once the run has ended or the wait (at most `PT60S`) is over |
 | `GET /api/v1/runs/{id}/log?after=0&limit=500` | The run's log lines after `after`, and `next` to ask after; follow a run by asking again until `finished` |
 | `GET /api/v1/runs/{id}/failures?limit=100` | The run's failed records from `JOB_WRITE_LOG` |
 | `POST /api/v1/runs/{id}/resume` | Starts a run that carries on from a `FAILED` or `CANCELLED` run (202) |
@@ -183,10 +196,11 @@ Every endpoint is under `/api/v1` and needs an `X-API-Key` header outside `local
 | `POST /api/v1/runs/{id}/cancel` | Asks a run to stop (202); it ends `CANCELLED`. A `QUEUED` run is cancelled at once |
 | `GET /api/v1/runs/{id}/definition` | The definition the run used |
 | `POST /api/v1/definitions/reload` | Reads the definitions again and starts using them |
-| `GET /api/v1/audit?jobName=&since=&limit=100` | Who changed what through the API, newest first || `GET /api/v1/openapi` | The OpenAPI document |
+| `GET /api/v1/audit?jobName=&since=&limit=100` | Who changed what through the API, newest first |
+| `GET /api/v1/openapi` | The OpenAPI document |
 | `GET /actuator/health` | Health (open to all); also `/actuator/info` and `/actuator/metrics` |
 
-Starting a run answers **202** with `Location: /api/v1/runs/{id}`; **400** for wrong parameters or options; **404** for an unknown job; **409** for a disabled job, a job (or group) that is busy, or a full queue; **503** when too many runs wait for a place. **401** means no valid key, **403** a key whose role doesn't allow the request.
+Starting a run answers **202** with `Location: /api/v1/runs/{id}` (**200** for a repeated `Idempotency-Key`, **422** for that key with other parameters); **400** for wrong parameters, options or key; **404** for an unknown job; **409** for a disabled job, a job (or group) that is busy, or a full queue; **503** when too many runs wait for a place. **401** means no valid key, **403** a key whose role doesn't allow the request.
 
 ## Metrics
 

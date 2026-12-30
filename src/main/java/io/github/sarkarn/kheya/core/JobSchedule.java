@@ -1,5 +1,7 @@
 package io.github.sarkarn.kheya.core;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import org.springframework.scheduling.support.CronExpression;
 
 import java.time.DateTimeException;
@@ -23,9 +25,18 @@ import java.util.List;
  *   "catchUpWindow": "P1D"                 how far back a missed slot is looked for (ISO-8601 duration)
  * }
  * </pre>
+ *
+ * Instead of {@code cron}, {@code "fixedDelay": "PT10M"} starts the next run that long after the
+ * job's previous run ended, whatever started it, so runs never overlap; the first run starts that
+ * long after startup. {@code timeZone} and {@code catchUp} do not apply to it.
  */
-public record JobSchedule(String cron, Boolean enabled, List<String> enabledEnvironments, String timeZone,
-                          Boolean catchUp, String catchUpWindow) {
+public record JobSchedule(@JsonInclude(JsonInclude.Include.NON_NULL) String cron, Boolean enabled,
+                          List<String> enabledEnvironments, String timeZone,
+                          Boolean catchUp, String catchUpWindow,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) String fixedDelay) {
+
+    /** The shortest fixedDelay. */
+    static final Duration MIN_FIXED_DELAY = Duration.ofSeconds(1);
 
     /** Missed slots are looked for at most this many cron steps back, so a cron firing every second stays cheap. */
     static final int MAX_STEPS = 100_000;
@@ -38,15 +49,41 @@ public record JobSchedule(String cron, Boolean enabled, List<String> enabledEnvi
         this(cron, enabled, enabledEnvironments, null, null, null);
     }
 
+    public JobSchedule(String cron, Boolean enabled, List<String> enabledEnvironments, String timeZone,
+                       Boolean catchUp, String catchUpWindow) {
+        this(cron, enabled, enabledEnvironments, timeZone, catchUp, catchUpWindow, null);
+    }
+
     public JobSchedule {
         enabled = enabled == null || enabled;
-        if (cron == null || cron.isBlank()) {
-            throw new IllegalArgumentException("schedule.cron is required");
+        if (fixedDelay != null) {
+            if (cron != null) {
+                throw new IllegalArgumentException("schedule has both cron and fixedDelay; use one of them");
+            }
+            if (timeZone != null || catchUp != null || catchUpWindow != null) {
+                throw new IllegalArgumentException("schedule.timeZone, catchUp and catchUpWindow apply to cron schedules,"
+                        + " not to fixedDelay");
+            }
+            Duration delay;
+            try {
+                delay = Duration.parse(fixedDelay);
+            } catch (DateTimeParseException ex) {
+                throw new IllegalArgumentException("schedule.fixedDelay '" + fixedDelay
+                        + "' is not an ISO-8601 duration such as PT10M", ex);
+            }
+            if (delay.compareTo(MIN_FIXED_DELAY) < 0) {
+                throw new IllegalArgumentException("schedule.fixedDelay must be at least " + MIN_FIXED_DELAY + ", was "
+                        + fixedDelay);
+            }
+        } else if (cron == null || cron.isBlank()) {
+            throw new IllegalArgumentException("schedule.cron or schedule.fixedDelay is required");
         }
-        try {
-            CronExpression.parse(cron);
-        } catch (IllegalArgumentException ex) {
-            throw new IllegalArgumentException("schedule.cron '" + cron + "' is not valid: " + ex.getMessage(), ex);
+        if (cron != null) {
+            try {
+                CronExpression.parse(cron);
+            } catch (IllegalArgumentException ex) {
+                throw new IllegalArgumentException("schedule.cron '" + cron + "' is not valid: " + ex.getMessage(), ex);
+            }
         }
         enabledEnvironments = enabledEnvironments == null ? List.of() : List.copyOf(enabledEnvironments);
         timeZone = timeZone == null || timeZone.isBlank() ? "UTC" : timeZone;
@@ -73,6 +110,11 @@ public record JobSchedule(String cron, Boolean enabled, List<String> enabledEnvi
                 throw new IllegalArgumentException("schedule.catchUpWindow must be positive, was " + catchUpWindow);
             }
         }
+    }
+
+    /** The delay between a run's end and the next start, for a fixed-delay schedule; null for cron. */
+    public Duration delay() {
+        return fixedDelay == null ? null : Duration.parse(fixedDelay);
     }
 
     public boolean enabledIn(String environment) {

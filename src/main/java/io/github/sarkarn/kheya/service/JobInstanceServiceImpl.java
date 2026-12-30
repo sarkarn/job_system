@@ -223,6 +223,20 @@ public class JobInstanceServiceImpl implements JobInstanceService {
     }
 
     @Override
+    public Optional<JobInstance> findByRequestKey(String jobName, String requestKey) {
+        return jobInstanceRepository.findByJobNameAndRequestKey(jobName, requestKey);
+    }
+
+    @Override
+    public Optional<Instant> lastEndTime(String jobName) {
+        List<java.sql.Timestamp> ends = jdbc.queryForList("SELECT MAX(end_time) FROM job_instance WHERE job_name = ?"
+                + " AND end_time IS NOT NULL AND dry_run = FALSE AND replay_of_id IS NULL"
+                + " AND status IN ('SUCCEEDED', 'PARTIAL', 'FAILED', 'CANCELLED') AND node_id IS NOT NULL",
+                java.sql.Timestamp.class, jobName);
+        return ends.isEmpty() || ends.getFirst() == null ? Optional.empty() : Optional.of(ends.getFirst().toInstant());
+    }
+
+    @Override
     public Optional<JobInstance> findById(Long id) {
         return jobInstanceRepository.findById(id);
     }

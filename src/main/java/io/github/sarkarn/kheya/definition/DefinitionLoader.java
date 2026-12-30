@@ -35,7 +35,8 @@ import java.util.*;
  *
  * A job with a {@code factory} is written in Java: the factory names the TaskFactory bean that
  * makes its tasks, and the file gives its name, description, enabled flag, schedule and
- * notifications. Any other job is a pipeline job, built by deep-merging, later wins: its
+ * notifications. A job with {@code call} makes one HTTP request, and one with {@code sql} runs one
+ * SQL statement. Any other job is a pipeline job, built by deep-merging, later wins: its
  * templates → its job file → the environment's overrides for it. Its templates are its own
  * {@code templates} list if it has one, otherwise its job type's {@code defaultTemplate}. Its job
  * type is {@code jobType} if set, otherwise the type in job_types.json matching (source connection
@@ -71,8 +72,16 @@ public class DefinitionLoader {
         this.connectors = connectors;
     }
 
-    /** A job written in Java, and the file it is defined in. */
-    public record JavaJob(JavaJobDefinition definition, String file) {
+    /**
+     * A job that is not a pipeline (Java, HTTP call or SQL), and the file it is defined in.
+     *
+     * @param connection the connection a call or SQL job uses; null for a Java job
+     */
+    public record JavaJob(JavaJobDefinition definition, String file, ConnectionDefinition connection) {
+
+        public JavaJob(JavaJobDefinition definition, String file) {
+            this(definition, file, null);
+        }
     }
 
     /** Every job defined: pipeline jobs and Java jobs, and the groups they may belong to. */
@@ -119,10 +128,10 @@ public class DefinitionLoader {
                 try {
                     Map<String, Object> envOverride = asMap(envJobs.get(name));
                     String group;
-                    if (raw.containsKey("factory")) {
-                        JavaJobDefinition definition = javaJob(raw, envOverride);
-                        group = definition.group();
-                        javaJobs.add(new JavaJob(definition, file));
+                    if (raw.containsKey("factory") || raw.containsKey("call") || raw.containsKey("sql")) {
+                        JavaJob job = javaJob(raw, file, envOverride, connections);
+                        group = job.definition().group();
+                        javaJobs.add(job);
                     } else {
                         ResolvedJob job = resolve(raw, file, envOverride, templates, jobTypes, connections);
                         group = job.definition().group();
@@ -196,14 +205,50 @@ public class DefinitionLoader {
         return jobs;
     }
 
-    private JavaJobDefinition javaJob(Map<String, Object> jobFile, Map<String, Object> envOverride) {
+    /** Paging settings, which a call or SQL job has no use for. */
+    private static final Set<String> PAGING = Set.of("pageSize", "loadBatchSize", "maxPages");
+
+    private JavaJob javaJob(Map<String, Object> jobFile, String file, Map<String, Object> envOverride,
+                            Map<String, ConnectionDefinition> connections) {
         Map<String, Object> merged = resolvePlaceholders(DeepMerge.merge(jobFile, envOverride), "");
+        Set<String> paging = new TreeSet<>(asMap(merged.get("performance")).keySet());
+        paging.retainAll(PAGING);
+        if (!paging.isEmpty()) {
+            throw new IllegalArgumentException("performance: " + paging + " apply only to pipeline jobs");
+        }
         JavaJobDefinition definition = ConfigMapper.convert(merged, JavaJobDefinition.class);
-        if (taskFactories != null && !taskFactories.contains(definition.factory())) {
+        Set<String> declared = definition.jobParameters().declared().keySet();
+        ConnectionDefinition connection = null;
+        if (definition.call() != null) {
+            connection = connectionOfType("call", definition.call().connection(), "rest_api", connections);
+            ParamTemplates.check("call", "rest_api", definition.call().templated(), declared);
+        } else if (definition.sql() != null) {
+            connection = connectionOfType("sql", definition.sql().connection(), "postgres", connections);
+            Set<String> undeclared = new TreeSet<>(definition.sql().parsed().distinctNames());
+            undeclared.removeAll(declared);
+            if (!undeclared.isEmpty()) {
+                throw new IllegalArgumentException("sql.statement: :name names undeclared parameter(s) " + undeclared
+                        + " (declare them in \"parameters\")");
+            }
+        } else if (taskFactories != null && !taskFactories.contains(definition.factory())) {
             throw new IllegalArgumentException("factory: no TaskFactory bean named '" + definition.factory()
                     + "' (available: " + taskFactories + ")");
         }
-        return definition;
+        return new JavaJob(definition, file, connection);
+    }
+
+    private static ConnectionDefinition connectionOfType(String field, String name, String type,
+                                                         Map<String, ConnectionDefinition> connections) {
+        ConnectionDefinition connection = connections.get(name);
+        if (connection == null) {
+            throw new IllegalArgumentException(field + ".connection: unknown connection '" + name + "' ("
+                    + defines("connections.json", connections.keySet()) + ")");
+        }
+        if (!type.equals(connection.type())) {
+            throw new IllegalArgumentException(field + ".connection: connection '" + name + "' is of type '"
+                    + connection.type() + "'; a " + field + " job needs a " + type + " connection");
+        }
+        return connection;
     }
 
     // ------------------------------------------------------------------ chains between jobs

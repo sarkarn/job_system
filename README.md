@@ -5,9 +5,11 @@
 *Kheya* (খেয়া, "KHEH-yah") is Bengali for the ferry crossing: the boat that carries cargo from one bank of the river to the other, trip after trip. Kheya carries your data from source to destination the same way, page by page, and when the river turns rough it waits, then resumes the crossing where it stopped. *Kheya* is also the title of Rabindranath Tagore's 1906 collection of poems.
 
 - **Pipeline jobs in JSON.** Copy records from REST APIs, Postgres tables or CSV and Excel files into Postgres or a REST API, with mapping, paging, retries, rate limits and incremental loads. No code.
+- **HTTP call and SQL jobs in JSON.** One request or one SQL statement (a procedure, a refresh), with retries and parameters passed safely. No code.
 - **Java jobs** for everything else: tasks that run in parallel, with the same run history and control.
 - **Runs you can trust.** Every run is recorded with its status, counts, progress and log. Failed records are kept apart; a failed run resumes from its last page; failed records can be replayed after a fix.
-- **Run control.** Cron schedules with time zones and catch-up, queueing, chains of jobs, parameters, job groups with concurrency limits, pausing.
+- **Run control.** Cron schedules with time zones and catch-up, fixed-delay schedules, queueing, chains of jobs that pass on parameters and outputs, job groups with concurrency limits, pausing, and alerts that wait for repeated failures.
+- **Made to be called.** Idempotent starts and a long-poll wait, so an orchestrator such as Airflow can start a job and follow it safely.
 - **Safe to operate.** API keys with roles, an audit log, secrets kept out of files, and errors that never quote your data. Several copies can share one database.
 
 ## Quickstart

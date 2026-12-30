@@ -8,7 +8,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** A job written in Java: its settings from its definition file, its tasks from a {@link TaskFactory} bean. */
+/**
+ * A job that is not a pipeline: its settings from its definition file, its tasks from a
+ * {@link TaskFactory}: a bean for a job written in Java, or the one Kheya makes for an HTTP call or
+ * SQL statement job. Its type is JAVA, HTTP_CALL or SQL.
+ */
 public final class JavaJobFactory implements JobFactory {
 
     public static final String JOB_TYPE = "JAVA";
@@ -47,7 +51,7 @@ public final class JavaJobFactory implements JobFactory {
 
     @Override
     public String jobType() {
-        return JOB_TYPE;
+        return definition.kind();
     }
 
     @Override
@@ -84,7 +88,19 @@ public final class JavaJobFactory implements JobFactory {
             shown.put("description", definition.description());
         }
         shown.put("enabled", definition.enabled());
-        shown.put("factory", definition.factory());
+        putIfSet(shown, "factory", definition.factory());
+        putIfSet(shown, "call", definition.call() == null ? null : DefinitionMasker.maskObject(definition.call()));
+        putIfSet(shown, "sql", definition.sql());
+        if (definition.call() != null || definition.sql() != null) {
+            // Only the settings a call or statement uses; the paging ones do not apply.
+            Map<String, Object> performance = new LinkedHashMap<>();
+            performance.put("maxAttempts", definition.performance().maxAttempts());
+            performance.put("backoffSeconds", definition.performance().backoffSeconds());
+            performance.put("jitter", definition.performance().jitter());
+            performance.put("maxDelaySeconds", definition.performance().maxDelaySeconds());
+            putIfSet(performance, "rateLimitPerMinute", definition.performance().rateLimitPerMinute());
+            shown.put("performance", performance);
+        }
         if (definition.schedule() != null) {
             shown.put("schedule", definition.schedule());
         }

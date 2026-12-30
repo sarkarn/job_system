@@ -448,7 +448,16 @@ The repository keeps its history (decided): it had been public since 2023, so re
 
 ---
 
-### Phase 9: Small features
+### Phase 9: Small features (done)
+
+Built as planned, with these differences:
+- Call and SQL jobs (9.1, 9.2) sit beside Java jobs: a job file has exactly one of `factory`, `call` and `sql`, and the API shows their type as `HTTP_CALL` or `SQL`. Their retries and rate limit come from the job's `performance` (connections hold no retry settings). The paging fields are refused, and `maxAttempts` defaults to 4 as for pipelines, so the docs advise `maxAttempts: 1` for a call that must never be sent twice. A call outputs `statusCode` and `durationMs`; a SQL job `rowsAffected` and `durationMs`. A SQL statement also refuses `?` and `{{...}}`. Its error names the SQLState and the error class, and carries no cause, so the driver's message reaches neither the logs nor the run. Neither kind takes a dry run, watermark, resume or replay. A call never reads the response body; cancelling a SQL run cancels its statement on the server.
+- An `Idempotency-Key` repeat (9.3) is compared on its parameters (defaults applied) and `dryRun`; a watermark override is not stored, so it is not compared. A key is 1 to 200 printable ASCII characters. Two requests racing with one key both get the same run (the second hits the unique index and returns the first's run).
+- `waitFor` is a second handler for `GET /api/v1/runs/{id}`, selected by the parameter, returning a `DeferredResult` polled on its own two threads (so waits never hold up schedules), at most 200 at once per node; the security rules let async dispatches through, as they do error dispatches, because the request was authorized when it came in.
+- Outputs are set with `output(key, value)` in a `Task` or `RunContext.output(...)`. A failed run keeps the outputs set before it failed. Pipelines output `recordsRead`, `recordsLoaded`, `recordsFailed`, `pages` and `watermark`, and webhook bodies carry `outputs`. `{{upstream.key}}` of an output the run did not set passes nothing.
+- A fixed delay (9.4) is at least `PT1S` and refuses `timeZone` as well as `catchUp`. A start that is skipped (paused job) waits another delay. While a run is going, the schedule looks again every 5 seconds (or the delay, if shorter). Its runs have no `scheduledFor`.
+- `JOB_ALERT` (9.5) also has `alert_open`, true from an alert until the next `SUCCEEDED` run. `RECOVERED` goes to channels that list it, and, when the job sets `alertAfter` or `quietFor`, to every channel that gets failure messages, so the defaults send what they sent before. Dry runs, replays and cancelled runs neither count towards `alertAfter` nor break a streak; a replay's failure is sent as without thresholds. A failure status that no channel takes neither sends nor starts the quiet time.
+- The webhook notifier no longer listens for run ends itself: the notification service decides once per run (alert, hold back, recover) and sends email and webhooks from that decision.
 
 **Goal:** common jobs need no pipeline and no Java, an orchestrator such as Airflow can start and follow runs safely, and alerts stay useful when a job keeps failing.
 
@@ -520,11 +529,11 @@ JOB_AUDIT            new                                                        
 JOB_PAUSE            new                                                            (Phase 7)
 ```
 
-Planned for Phase 9 (Phase 8 changes no tables):
+Phase 9 (Phase 8 changed no tables):
 
 ```
 JOB_INSTANCE         + request_key (unique per job_name), outputs (JSON)           (Phase 9)
-JOB_ALERT            new: the time of each job's last alert                         (Phase 9)
+JOB_ALERT            new: each job's last alert time, and whether it is open        (Phase 9)
 ```
 
 ---

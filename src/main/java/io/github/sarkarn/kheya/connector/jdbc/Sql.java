@@ -59,16 +59,20 @@ final class Sql {
      * are retryable; anything about the data or the SQL is not.
      */
     static RuntimeException classify(String what, SQLException ex) {
-        String state = state(ex);
         String message = what + ": " + describe(ex);
-        boolean retryable = ex instanceof SQLTransientException
+        return isRetryable(ex) ? new RetryableException(message, ex) : new NonRetryableException(message, ex);
+    }
+
+    /** Whether the error is transient: see {@link #classify}. */
+    static boolean isRetryable(SQLException ex) {
+        String state = state(ex);
+        return ex instanceof SQLTransientException
                 || ex instanceof SQLRecoverableException
                 || state.startsWith("08")       // connection exception
                 || state.startsWith("40")       // transaction rollback: deadlock, serialization failure
                 || state.startsWith("53")       // insufficient resources
                 || state.startsWith("57P")      // admin shutdown, cannot connect now
                 || state.equals("55P03");       // lock not available
-        return retryable ? new RetryableException(message, ex) : new NonRetryableException(message, ex);
     }
 
     /** The error's message and SQLState. A batch error's message is taken from the statement that failed. */
@@ -91,7 +95,7 @@ final class Sql {
         return ex.getNextException() != null ? ex.getNextException() : ex;
     }
 
-    private static String state(SQLException ex) {
+    static String state(SQLException ex) {
         String state = detail(ex).getSQLState() != null ? detail(ex).getSQLState() : ex.getSQLState();
         return String.valueOf(state);
     }

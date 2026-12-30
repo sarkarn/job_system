@@ -6,6 +6,15 @@ import io.github.sarkarn.kheya.core.JobSchedule;
 import io.github.sarkarn.kheya.core.RunStatus;
 import io.github.sarkarn.kheya.definition.DefinitionMasker;
 import io.github.sarkarn.kheya.core.RunTrigger;
+import io.github.sarkarn.kheya.core.RunOptions;
+import io.github.sarkarn.kheya.core.RunOrigin;
+import io.github.sarkarn.kheya.core.RunParameters;
+import io.github.sarkarn.kheya.core.error.IdempotencyKeyReusedException;
+import io.github.sarkarn.kheya.core.error.InvalidRunRequestException;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.web.bind.annotation.RequestHeader;
+import java.net.URI;
+import java.util.Optional;
 import io.github.sarkarn.kheya.core.error.JobNotFoundException;
 import io.github.sarkarn.kheya.db.entity.JobInstance;
 import io.github.sarkarn.kheya.definition.JobDefinitionCatalog;
@@ -142,15 +151,57 @@ public class JobController {
                 .toList();
     }
 
+    /** Longest Idempotency-Key kept (JOB_INSTANCE.request_key). */
+    static final int MAX_REQUEST_KEY = 200;
+
     /**
      * Starts the job and answers 202 at once, with the run's URL in Location. The optional body
      * can ask for a dry run or a watermark; see {@link RunRequest}. 409 if the job is already running.
+     *
+     * <p>With an {@code Idempotency-Key} header, a repeat of the request with the same key answers
+     * 200 with the run the first one started, instead of starting another: an orchestrator can
+     * retry after a timeout without starting the job twice. The same key with other parameters or
+     * options is 422.
      */
     @PostMapping("/api/v1/jobs/{jobName}/runs")
     public ResponseEntity<RunSummary> run(@PathVariable String jobName,
+                                          @RequestHeader(value = "Idempotency-Key", required = false) String key,
                                           @RequestBody(required = false) RunRequest request) {
-        JobRunner.StartedRun started = jobRunner.start(jobName, RunTrigger.API, RunRequest.options(request));
-        return RunController.accepted(jobName, started.runId(), runs);
+        RunOptions options = RunRequest.options(request);
+        if (key == null) {
+            JobRunner.StartedRun started = jobRunner.start(jobName, RunTrigger.API, options);
+            return RunController.accepted(jobName, started.runId(), runs);
+        }
+        if (key.isBlank() || key.length() > MAX_REQUEST_KEY || !key.chars().allMatch(c -> c >= 0x21 && c <= 0x7e)) {
+            throw new InvalidRunRequestException("Idempotency-Key must be 1 to " + MAX_REQUEST_KEY
+                    + " printable ASCII characters without spaces");
+        }
+        Optional<JobInstance> earlier = runs.findByRequestKey(jobName, key);
+        if (earlier.isPresent()) {
+            return repeated(jobName, earlier.get(), options);
+        }
+        try {
+            JobRunner.StartedRun started = jobRunner.start(jobName, RunTrigger.API, options, RunOrigin.request(key));
+            return RunController.accepted(jobName, started.runId(), runs);
+        } catch (DataIntegrityViolationException ex) {
+            // Another request with the key started the run meanwhile.
+            JobInstance other = runs.findByRequestKey(jobName, key).orElseThrow(() -> ex);
+            return repeated(jobName, other, options);
+        }
+    }
+
+    /** A repeat of the request that started {@code run}: 200 with the run, or 422 if it asks for something else. */
+    private ResponseEntity<RunSummary> repeated(String jobName, JobInstance run, RunOptions options) {
+        Map<String, Object> asked = factory(jobName).parameters().resolve(options.parameters());
+        boolean same = run.isDryRun() == options.dryRun()
+                && java.util.Objects.equals(RunParameters.read(RunParameters.write(asked)),
+                RunParameters.read(run.getParameters()));
+        if (!same) {
+            throw new IdempotencyKeyReusedException(jobName, run.getId());
+        }
+        return ResponseEntity.ok()
+                .location(URI.create("/api/v1/runs/" + run.getId()))
+                .body(RunSummary.of(jobName, run));
     }
 
     private JobFactory factory(String jobName) {

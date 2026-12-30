@@ -113,7 +113,7 @@ class WebhookNotifierTest {
     void aFinishedRun_isPosted_withItsFiguresAndALink_andTheSecretHeader() {
         JobFactory job = job(new Webhook(url("/hook"), List.of("PARTIAL"), Map.of("Authorization", Map.of("secret", "hook-token"))));
 
-        notifier.runFinished(job, run(RunStatus.PARTIAL));
+        finished(job, run(RunStatus.PARTIAL));
 
         assertThat(received).singleElement().satisfies(request -> {
             assertThat(request.path()).isEqualTo("/hook");
@@ -134,11 +134,11 @@ class WebhookNotifierTest {
                 new Webhook(url("/started"), List.of("STARTED"), null));
 
         notifier.runStarted(job, run(RunStatus.RUNNING));
-        notifier.runFinished(job, run(RunStatus.SUCCEEDED)); // the default list is PARTIAL, FAILED, LAUNCH_FAILED
-        notifier.runFinished(job, run(RunStatus.FAILED));
+        finished(job, run(RunStatus.SUCCEEDED)); // the default list is PARTIAL, FAILED, LAUNCH_FAILED
+        finished(job, run(RunStatus.FAILED));
         JobInstance dryRun = run(RunStatus.FAILED);
         dryRun.setDryRun(true);
-        notifier.runFinished(job, dryRun);
+        finished(job, dryRun);
         notifier.launchFailed("customers", job, RunTrigger.CHAIN, "Job 'customers' is switched off");
 
         assertThat(received).extracting(Received::path).containsExactly("/started", "/failed", "/failed");
@@ -151,19 +151,19 @@ class WebhookNotifierTest {
         JobFactory job = job(new Webhook(url("/hook"), List.of("FAILED"), null));
 
         failuresLeft.set(2);
-        notifier.runFinished(job, run(RunStatus.FAILED));
+        finished(job, run(RunStatus.FAILED));
         assertThat(received).hasSize(3); // two 500s, then 204
         assertThat(sleeps).containsExactly(Duration.ofSeconds(1), Duration.ofSeconds(2));
 
         received.clear();
         failuresLeft.set(10);
-        notifier.runFinished(job, run(RunStatus.FAILED));
+        finished(job, run(RunStatus.FAILED));
         assertThat(received).hasSize(3); // gives up after 3 attempts; logged, nothing thrown
 
         received.clear();
         failureStatus = 400;
         failuresLeft.set(10);
-        notifier.runFinished(job, run(RunStatus.FAILED));
+        finished(job, run(RunStatus.FAILED));
         assertThat(received).hasSize(1);
     }
 
@@ -177,5 +177,10 @@ class WebhookNotifierTest {
                 .hasMessage("notification.webhooks.headers.X-Count must be a string or {\"secret\": \"name\"}");
         assertThatThrownBy(() -> new NotificationSettings(null, null, null, null))
                 .hasMessage("notification needs at least one address in \"to\" or one webhook");
+    }
+
+    /** What NotificationService does when a run ends and no alert threshold holds the message back. */
+    private void finished(io.github.sarkarn.kheya.core.JobFactory job, JobInstance run) {
+        notifier.finished(job, run, run.getStatus().name());
     }
 }

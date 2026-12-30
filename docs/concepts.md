@@ -40,9 +40,11 @@ While it goes on, a run is `RUNNING`, or `QUEUED` if it is [waiting for its turn
 | Does the above but needs a rule the mapping can't express (a lookup, a calculated field, skipping records) | **Pipeline job with a hook** | The JSON file plus a small `RecordHook` bean |
 | Uses a supported system, but must read, transform or write differently | **Pipeline job with a handler** | The JSON file plus a `GenericHandler` bean |
 | Reads from or writes to a kind of system with no connector yet | **Pipeline job with a custom connector** | A connector bean, then JSON files as usual |
-| Does something that isn't a copy at all (housekeeping, a stored procedure, a report) | **Java job** | A `TaskFactory` bean plus a short JSON file that names it |
+| Makes one HTTP request (close a day, trigger an export) | **HTTP call job** | A JSON file with `call`: no code |
+| Runs one SQL statement (call a procedure, refresh marts) | **SQL job** | A JSON file with `sql`: no code |
+| Does something else that isn't a copy (housekeeping, a report, several steps) | **Java job** | A `TaskFactory` bean plus a short JSON file that names it |
 
-Choose a pipeline job wherever you can: you get paging, retries, rate limiting, incremental loads, record-level failures, resume, replay and dry runs without writing code. Hooks, handlers and connectors are in [Advanced](advanced.md#custom-logic).
+Choose a pipeline job wherever you can: you get paging, retries, rate limiting, incremental loads, record-level failures, resume, replay and dry runs without writing code. Hooks, handlers and connectors are in [Advanced](advanced.md#custom-logic); HTTP call and SQL jobs in [Advanced](advanced.md#http-call-and-sql-jobs).
 
 ## Definitions
 
@@ -162,4 +164,4 @@ A record fails when it can't be transformed (a missing required field, a value t
 {"schedule": {"cron": "0 0 2 * * *", "timeZone": "Europe/London", "enabledEnvironments": ["dev", "prod"]}}
 ```
 
-A job with a schedule is started by cron, in the given time zone (`UTC` by default), in the environments listed. A slot that fires while the job is still running is skipped. Catch-up after downtime, chains, queueing and pausing are in [Advanced](advanced.md).
+A job with a schedule is started by cron, in the given time zone (`UTC` by default), in the environments listed. A slot that fires while the job is still running is skipped. Instead of `cron`, `"fixedDelay": "PT10M"` starts each run ten minutes after the previous one ended. Catch-up after downtime, chains, queueing and pausing are in [Advanced](advanced.md).

@@ -2,6 +2,7 @@ package io.github.sarkarn.kheya.ops;
 
 import io.github.sarkarn.kheya.core.ChainTarget;
 import io.github.sarkarn.kheya.core.JobFactory;
+import io.github.sarkarn.kheya.core.RunOutputs;
 import io.github.sarkarn.kheya.core.RunParameters;
 import io.github.sarkarn.kheya.core.JobRunner;
 import io.github.sarkarn.kheya.core.RunListener;
@@ -46,7 +47,7 @@ public class ChainReactions implements RunListener {
             log.info("Run {} of job '{}' ended {}: starting job '{}'", run.getId(), job.jobName(), run.getStatus(),
                     target.job());
             runner.getObject().startAutomatically(target.job(), RunTrigger.CHAIN, RunOrigin.chainedFrom(run.getId()),
-                    target.parametersFor(runParameters), true);
+                    target.parametersFor(runParameters, RunOutputs.read(run.getOutputs())), true);
         }
     }
 }

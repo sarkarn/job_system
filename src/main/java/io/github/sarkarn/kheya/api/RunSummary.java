@@ -23,6 +23,7 @@ import java.util.Map;
  * @param triggeredByRunId the run whose end started this one (trigger CHAIN)
  * @param scheduledFor     the schedule slot a SCHEDULE or CATCH_UP run is for
  * @param parameters       the run's parameters, defaults included; only for jobs that declare any
+ * @param outputs          what the run output: counts, status codes, dates (see RunOutputs); only if any
  * @param startedBy        who started it: an API key's name, anonymous, scheduler, or run &lt;id&gt; (CHAIN)
  * @param progress         how far the run is, 0 to 1: the mean of its tasks' progress, while any task says
  * @param startTime        when the run started; for a QUEUED run, when it was queued
@@ -36,6 +37,7 @@ public record RunSummary(Long runId, String jobName, RunStatus status, RunTrigge
                          @JsonInclude(JsonInclude.Include.NON_NULL) Long triggeredByRunId,
                          @JsonInclude(JsonInclude.Include.NON_NULL) Instant scheduledFor,
                          @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, Object> parameters,
+                         @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, Object> outputs,
                          @JsonInclude(JsonInclude.Include.NON_NULL) String startedBy,
                          @JsonInclude(JsonInclude.Include.NON_NULL) Double progress,
                          Instant startTime, Instant endTime,
@@ -80,6 +82,7 @@ public record RunSummary(Long runId, String jobName, RunStatus status, RunTrigge
                 instance.getEnvironment(), instance.isDryRun(), read, loaded, failed, pages,
                 instance.getNewWatermark(), instance.getResumedFromId(), instance.getReplayOfId(), instance.getDefinitionHash(),
                 instance.getTriggeredByRunId(), instance.getScheduledFor(), parameters(instance),
+                io.github.sarkarn.kheya.core.RunOutputs.read(instance.getOutputs()),
                 instance.getStartedBy(), progress(instance, tasks),
                 instance.getStartTime(), instance.getEndTime(),
                 instance.getFailureReason(), instance.getErrorClass(), cancelRequested, triggeredRuns,

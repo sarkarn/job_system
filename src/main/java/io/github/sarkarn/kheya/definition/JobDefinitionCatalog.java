@@ -1,5 +1,9 @@
 package io.github.sarkarn.kheya.definition;
 
+import io.github.sarkarn.kheya.connector.jdbc.DataSourceRegistry;
+import io.github.sarkarn.kheya.connector.jdbc.SqlTaskFactory;
+import io.github.sarkarn.kheya.connector.rest.HttpCallTaskFactory;
+
 import io.github.sarkarn.kheya.config.KheyaProperties;
 import io.github.sarkarn.kheya.connector.ConnectorRegistry;
 import io.github.sarkarn.kheya.core.JavaJobFactory;
@@ -47,6 +51,7 @@ public class JobDefinitionCatalog implements JobCatalog {
     private final Map<String, GenericHandler> handlers;
     private final Map<String, TaskFactory> taskFactories;
     private final PipelineServices services;
+    private final DataSourceRegistry dataSources;
 
     public JobDefinitionCatalog(ResourcePatternResolver resources,
                               Environment environment,
@@ -60,7 +65,9 @@ public class JobDefinitionCatalog implements JobCatalog {
                               Sleeper sleeper,
                               PipelineTracker tracker,
                               ObjectProvider<RunListener> listeners,
-                              CircuitBreakers breakers) {
+                              CircuitBreakers breakers,
+                              DataSourceRegistry dataSources) {
+        this.dataSources = dataSources;
         this.resources = resources;
         this.environment = environment;
         this.properties = properties;
@@ -133,7 +140,7 @@ public class JobDefinitionCatalog implements JobCatalog {
         for (DefinitionLoader.JavaJob job : loaded.javaJobs()) {
             String where = job.file() + " (job '" + job.definition().jobName() + "')";
             try {
-                TaskFactory tasks = bean(taskFactories, job.definition().factory(), "factory", "TaskFactory");
+                TaskFactory tasks = tasks(job);
                 built.add(new JavaJobFactory(job.definition(), tasks, group(loaded, job.definition().group())));
             } catch (IllegalArgumentException ex) {
                 problems.add(where + ": " + ex.getMessage());
@@ -152,6 +159,20 @@ public class JobDefinitionCatalog implements JobCatalog {
             }
         }
         return built;
+    }
+
+    /** The tasks of a job that is not a pipeline: its TaskFactory bean, or the call or statement it makes. */
+    private TaskFactory tasks(DefinitionLoader.JavaJob job) {
+        JavaJobDefinition definition = job.definition();
+        if (definition.call() != null) {
+            return new HttpCallTaskFactory(definition.jobName(), job.connection(), definition.call(),
+                    definition.performance(), services.secrets(), services.rateLimiters(), services.breakers());
+        }
+        if (definition.sql() != null) {
+            return new SqlTaskFactory(definition.jobName(), job.connection(), definition.sql(), definition.performance(),
+                    services.secrets(), dataSources, services.rateLimiters(), services.breakers());
+        }
+        return bean(taskFactories, definition.factory(), "factory", "TaskFactory");
     }
 
     private static io.github.sarkarn.kheya.core.JobGroup group(DefinitionLoader.Loaded loaded, String name) {

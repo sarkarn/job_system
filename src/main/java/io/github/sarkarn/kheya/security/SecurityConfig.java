@@ -62,8 +62,10 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(requests -> {
                     requests.requestMatchers("/actuator/health", "/actuator/health/**").permitAll();
-                    // Error dispatches (a 404, an uncaught error) only render the original request's error.
-                    requests.dispatcherTypeMatchers(DispatcherType.ERROR).permitAll();
+                    // Error dispatches (a 404, an uncaught error) only render the original request's error, and
+                    // async dispatches (GET /api/v1/runs/{id}?waitFor=...) only write the answer to a request
+                    // that was authorized when it came in.
+                    requests.dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.ASYNC).permitAll();
                     if (open) {
                         requests.anyRequest().permitAll();
                     } else {

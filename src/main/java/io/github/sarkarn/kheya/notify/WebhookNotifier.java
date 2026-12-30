@@ -33,7 +33,8 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Sends a JSON POST to a job's {@code notification.webhooks} when a run starts (STARTED), when it
- * ends with a status the webhook lists, and when an automatic start of the job could not happen
+ * ends with a status the webhook lists (FAILED and PARTIAL subject to alertAfter and quietFor),
+ * when it succeeds after an alert (RECOVERED), and when an automatic start of the job could not happen
  * (LAUNCH_FAILED). Requests are sent off the run's thread, with a timeout and a few attempts; a
  * webhook that cannot be reached is logged and never changes the run. The body holds the run's
  * figures and failure reason, never record data. Dry runs send nothing.
@@ -91,12 +92,19 @@ public class WebhookNotifier implements RunListener {
         }
     }
 
-    @Override
-    public void runFinished(JobFactory job, JobInstance run) {
-        if (!run.isDryRun()) {
-            String event = run.getStatus().name();
-            send(job, event, () -> body(event, job.jobName(), run));
+    /**
+     * A run ended: sends {@code event} (its status, or RECOVERED) to the webhooks that take it.
+     * Called by {@link NotificationService}, which applies alertAfter and quietFor first.
+     */
+    public void finished(JobFactory job, JobInstance run, String event) {
+        if (run.isDryRun()) {
+            return;
         }
+        NotificationSettings notification = job.notification();
+        java.util.function.Predicate<Webhook> takes = NotificationSettings.RECOVERED.equals(event)
+                ? webhook -> notification.recoveredTo(webhook.on())
+                : webhook -> webhook.sendsOn(event);
+        send(job, event, takes, () -> body(event, job.jobName(), run));
     }
 
     @Override
@@ -117,12 +125,17 @@ public class WebhookNotifier implements RunListener {
     }
 
     private void send(JobFactory job, String event, java.util.function.Supplier<Map<String, Object>> body) {
+        send(job, event, webhook -> webhook.sendsOn(event), body);
+    }
+
+    private void send(JobFactory job, String event, java.util.function.Predicate<Webhook> takes,
+                      java.util.function.Supplier<Map<String, Object>> body) {
         NotificationSettings notification = job.notification();
         if (notification == null) {
             return;
         }
         for (Webhook webhook : notification.webhooks()) {
-            if (!webhook.sendsOn(event)) {
+            if (!takes.test(webhook)) {
                 continue;
             }
             String json;
@@ -158,6 +171,7 @@ public class WebhookNotifier implements RunListener {
         body.put("recordsLoaded", run.getRecordsLoaded());
         body.put("recordsFailed", run.getRecordsFailed());
         body.put("failureReason", run.getFailureReason());
+        body.put("outputs", io.github.sarkarn.kheya.core.RunOutputs.read(run.getOutputs()));
         body.put("triggeredByRunId", run.getTriggeredByRunId());
         body.put("scheduledFor", run.getScheduledFor());
         body.put("runUrl", stripTrailingSlash(settings.publicUrl()) + "/api/v1/runs/" + run.getId());

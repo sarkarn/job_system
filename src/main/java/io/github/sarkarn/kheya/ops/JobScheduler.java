@@ -29,8 +29,9 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Starts jobs on their cron schedule, in the schedule's time zone (UTC by default). A schedule only
- * runs in the environments it lists, so the same definitions can be deployed everywhere. A slot
+ * Starts jobs on their schedule: a cron, read in the schedule's time zone (UTC by default), or a
+ * fixed delay after the job's previous run ended. A schedule only runs in the environments it
+ * lists, so the same definitions can be deployed everywhere. A cron slot
  * that finds its job still running is skipped, or queued if the job queues starts. With several
  * nodes, each slot is fired by one node: the first to take the slot's cluster lock, which it keeps
  * for at least {@link #SLOT_LOCK} so that nodes whose clocks run a little behind do not start the
@@ -50,6 +51,10 @@ public class JobScheduler {
     private final ClusterLocks locks;
     private final JobInstanceService runs;
     private final Clock clock;
+    /** When this scheduler was made: a fixed-delay job's first run comes a delay after it. */
+    private final Instant startedAt;
+    /** How often a fixed-delay job whose run is going is looked at, at most. */
+    static final Duration FIXED_DELAY_POLL = Duration.ofSeconds(5);
 
     /** How long a node keeps a schedule slot's lock, at least. Cron fires once a second at most, but slots closer than this are merged. */
     static final Duration SLOT_LOCK = Duration.ofSeconds(30);
@@ -68,6 +73,7 @@ public class JobScheduler {
         this.locks = locks;
         this.runs = runs;
         this.clock = clock;
+        this.startedAt = clock.instant();
     }
 
     /** One node, no cluster locks. */
@@ -117,8 +123,15 @@ public class JobScheduler {
                 continue;
             }
             String jobName = job.jobName();
-            SlotTrigger trigger = new SlotTrigger(schedule.cron(), schedule.zone());
-            ScheduledFuture<?> future = scheduler.schedule(() -> fireOnce(jobName, trigger.currentSlot()), trigger);
+            ScheduledFuture<?> future;
+            if (schedule.delay() != null) {
+                Duration delay = schedule.delay();
+                future = scheduler.schedule(() -> fireAfterDelay(jobName, delay),
+                        context -> nextAfterDelay(jobName, delay, context.lastCompletion()));
+            } else {
+                SlotTrigger trigger = new SlotTrigger(schedule.cron(), schedule.zone());
+                future = scheduler.schedule(() -> fireOnce(jobName, trigger.currentSlot()), trigger);
+            }
             if (future != null) {
                 registered.add(future);
             }
@@ -147,6 +160,53 @@ public class JobScheduler {
 
     void fire(String jobName, Instant slot) {
         runner.startAutomatically(jobName, RunTrigger.SCHEDULE, RunOrigin.slot(slot), false);
+    }
+
+    /**
+     * When a fixed-delay job is next due: {@code delay} after its latest run ended, after startup,
+     * and after this node's last attempt (a paused job is tried again a delay later), whichever is
+     * latest. While a run of the job is going, it looks again shortly.
+     */
+    Instant nextAfterDelay(String jobName, Duration delay, Instant lastAttempt) {
+        Instant now = clock.instant();
+        try {
+            if (runs.runningRunId(jobName).isPresent()) {
+                return now.plus(delay.compareTo(FIXED_DELAY_POLL) < 0 ? delay : FIXED_DELAY_POLL);
+            }
+            Instant base = startedAt;
+            Instant lastEnd = runs.lastEndTime(jobName).orElse(null);
+            if (lastEnd != null && lastEnd.isAfter(base)) {
+                base = lastEnd;
+            }
+            if (lastAttempt != null && lastAttempt.isAfter(base)) {
+                base = lastAttempt;
+            }
+            Instant due = base.plus(delay);
+            return due.isBefore(now) ? now : due;
+        } catch (RuntimeException ex) {
+            log.warn("Could not work out when job '{}' is next due; trying again in {}: {}", jobName, delay, ex.toString());
+            return now.plus(delay);
+        }
+    }
+
+    /**
+     * Starts a fixed-delay job unless it is running, or another node ran it within the delay. The
+     * job claim still keeps two nodes from both starting it.
+     */
+    void fireAfterDelay(String jobName, Duration delay) {
+        try {
+            locks.runExclusively("schedule:" + jobName, Duration.ofMinutes(10), Duration.ZERO, () -> {
+                Instant lastEnd = runs.lastEndTime(jobName).orElse(null);
+                if (runs.runningRunId(jobName).isPresent()
+                        || (lastEnd != null && lastEnd.plus(delay).isAfter(clock.instant()))) {
+                    log.debug("Job '{}' ran or is running elsewhere; its fixed delay starts again", jobName);
+                    return;
+                }
+                runner.startAutomatically(jobName, RunTrigger.SCHEDULE, RunOrigin.NONE, false);
+            });
+        } catch (RuntimeException ex) {
+            log.error("The schedule of job '{}' could not take its lock", jobName, ex);
+        }
     }
 
     /** {@link #catchUp()} on one node at a time. */

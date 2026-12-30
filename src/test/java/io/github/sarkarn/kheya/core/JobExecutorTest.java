@@ -741,6 +741,16 @@ class JobExecutorTest {
         }
 
         @Override
+        public java.util.Optional<JobInstance> findByRequestKey(String jobName, String requestKey) {
+            return java.util.Optional.empty();
+        }
+
+        @Override
+        public java.util.Optional<java.time.Instant> lastEndTime(String jobName) {
+            return java.util.Optional.empty();
+        }
+
+        @Override
         public java.util.Optional<JobInstance> findLatestRun(String jobName) {
             return java.util.Optional.empty();
         }

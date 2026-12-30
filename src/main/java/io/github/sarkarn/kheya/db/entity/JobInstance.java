@@ -107,6 +107,14 @@ public class JobInstance {
     @Column(name = "STARTED_BY", length = 100)
     private String startedBy;
 
+    /** The Idempotency-Key of the API request that started the run; unique per job. */
+    @Column(name = "REQUEST_KEY", length = 200)
+    private String requestKey;
+
+    /** The run's outputs as a JSON object (see RunOutputs); null for none. */
+    @Column(name = "OUTPUTS")
+    private String outputs;
+
     @Column(name = "start_time")
     private Instant startTime;
 

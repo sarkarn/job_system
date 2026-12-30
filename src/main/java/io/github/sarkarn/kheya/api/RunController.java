@@ -19,7 +19,20 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import io.github.sarkarn.kheya.core.error.InvalidRunRequestException;
+import jakarta.annotation.PreDestroy;
+import org.springframework.web.context.request.async.DeferredResult;
 import java.net.URI;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -76,6 +89,93 @@ public class RunController {
         List<RunLogLine> lines = runLog.read(runId, Math.max(after, 0), Math.clamp(limit, 1, MAX_LOG_LINES));
         int next = lines.isEmpty() ? Math.max(after, 0) : lines.getLast().seq();
         return new RunLog(runId, run.getStatus(), run.getStatus().finished(), lines, next);
+    }
+
+    /** Longest {@code waitFor}. */
+    static final Duration MAX_WAIT = Duration.ofSeconds(60);
+    /** How often a waiting request looks at the run again. */
+    static final Duration WAIT_POLL = Duration.ofSeconds(1);
+    /** Most requests waiting at once; past this, a request answers at once, without waiting. */
+    static final int MAX_WAITING = 200;
+
+    /** Looks at waited-for runs: their own threads, so waits never hold up job schedules. */
+    private final ScheduledExecutorService waits = Executors.newScheduledThreadPool(2, runnable -> {
+        Thread thread = new Thread(runnable, "run-wait");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private final AtomicInteger waiting = new AtomicInteger();
+
+    @PreDestroy
+    void stopWaiting() {
+        waits.shutdownNow();
+    }
+
+    /**
+     * The run with its tasks, once it has ended or {@code waitFor} (an ISO-8601 duration, at most
+     * PT60S) has passed, whichever comes first. Answered asynchronously, so a waiting request holds
+     * no servlet thread. The run is looked up in the database each second, so the wait works
+     * whichever node runs the job. Check {@code status} in the answer: the wait may end first.
+     * At most {@value #MAX_WAITING} requests wait at once; beyond that, a request answers at once.
+     */
+    @GetMapping(value = "/api/v1/runs/{runId}", params = "waitFor")
+    public DeferredResult<RunSummary> waitForRun(@PathVariable Long runId, @RequestParam String waitFor) {
+        Duration wait;
+        try {
+            wait = Duration.parse(waitFor);
+        } catch (DateTimeParseException ex) {
+            throw new InvalidRunRequestException("waitFor '" + waitFor + "' is not an ISO-8601 duration such as PT30S");
+        }
+        if (wait.isNegative() || wait.compareTo(MAX_WAIT) > 0) {
+            throw new InvalidRunRequestException("waitFor must be between PT0S and " + MAX_WAIT + ", was " + waitFor);
+        }
+        JobInstance first = find(runId);
+        DeferredResult<RunSummary> result = new DeferredResult<>(wait.plus(Duration.ofSeconds(5)).toMillis());
+        if (first.getStatus().finished() || wait.isZero() || waiting.incrementAndGet() > MAX_WAITING) {
+            if (!first.getStatus().finished() && !wait.isZero()) {
+                waiting.decrementAndGet();
+            }
+            result.setResult(run(runId));
+            return result;
+        }
+        Instant until = Instant.now().plus(wait);
+        AtomicReference<ScheduledFuture<?>> poll = new AtomicReference<>();
+        Runnable check = () -> {
+            if (result.isSetOrExpired()) {
+                return;
+            }
+            try {
+                JobInstance now = find(runId);
+                if (now.getStatus().finished() || !Instant.now().isBefore(until)) {
+                    result.setResult(run(runId));
+                }
+            } catch (RuntimeException ex) {
+                result.setErrorResult(ex);
+            }
+        };
+        AtomicBoolean released = new AtomicBoolean();
+        Runnable release = () -> {
+            if (released.compareAndSet(false, true)) {
+                waiting.decrementAndGet();
+            }
+            ScheduledFuture<?> future = poll.get();
+            if (future != null) {
+                future.cancel(false);
+            }
+        };
+        result.onCompletion(release);
+        result.onError(error -> release.run());
+        result.onTimeout(() -> result.setResult(run(runId)));
+        try {
+            poll.set(waits.scheduleAtFixedRate(check, WAIT_POLL.toMillis(), WAIT_POLL.toMillis(), TimeUnit.MILLISECONDS));
+        } catch (RuntimeException ex) {
+            release.run();
+            throw ex;
+        }
+        if (result.isSetOrExpired()) {
+            release.run();
+        }
+        return result;
     }
 
     /** The run with its tasks; poll it after a 202 until its status is no longer RUNNING. */

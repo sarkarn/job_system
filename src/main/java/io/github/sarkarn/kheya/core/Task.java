@@ -22,6 +22,10 @@ public abstract class Task {
     @lombok.Setter(lombok.AccessLevel.NONE)
     private long progressSavedAt;
 
+    /** The run's outputs; set by the job executor. */
+    @lombok.Getter(lombok.AccessLevel.NONE)
+    private RunOutputs runOutputs;
+
     public Task(JobTaskInstancePostExecuteCallback jobTaskInstancePostExecuteCallback) {
         this.jobTaskInstancePostExecuteCallback = jobTaskInstancePostExecuteCallback;
     }
@@ -53,6 +57,17 @@ public abstract class Task {
                 && (progressSavedAt == 0 || clamped >= 1.0 || now - progressSavedAt >= PROGRESS_INTERVAL.toNanos())) {
             progressSavedAt = now;
             progressSink.accept(jobTaskInstance);
+        }
+    }
+
+    /**
+     * Sets one of the run's outputs, such as {@code output("rowCount", n)}: a small result (a string,
+     * number or boolean) shown with the run and passed on by chains as {@code {{upstream.rowCount}}}.
+     * Not for record data. See {@link RunOutputs}.
+     */
+    protected final void output(String key, Object value) {
+        if (runOutputs != null) {
+            runOutputs.put(key, value);
         }
     }
 }

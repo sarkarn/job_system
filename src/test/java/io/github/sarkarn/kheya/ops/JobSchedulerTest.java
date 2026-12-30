@@ -186,4 +186,83 @@ class JobSchedulerTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageStartingWith("schedule.cron 'every night' is not valid");
     }
+
+    /** A clock the test moves on. */
+    static final class MovingClock extends Clock {
+        Instant now;
+
+        MovingClock(Instant now) {
+            this.now = now;
+        }
+
+        @Override
+        public java.time.ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(java.time.ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
+    }
+
+    @Test
+    void aFixedDelayJob_startsADelayAfterStartup_thenADelayAfterEachRunEnded_neverDuringARun() {
+        Instant startup = Instant.parse("2026-12-29T10:00:00Z");
+        MovingClock time = new MovingClock(startup);
+        JobSchedule everyMinute = new JobSchedule(null, true, List.of("dev"), null, null, null, "PT1M");
+        when(runner.jobFactories()).thenReturn(List.of(job("poller", everyMinute)));
+        JobScheduler jobs = new JobScheduler(runner, scheduler, in("dev"), runs, time);
+        assertThat(jobs.register()).containsExactly("poller");
+        Trigger trigger = scheduler.triggers.getFirst();
+        Runnable fire = scheduler.tasks.getFirst();
+        when(runs.runningRunId("poller")).thenReturn(java.util.Optional.empty());
+        when(runs.lastEndTime("poller")).thenReturn(java.util.Optional.empty());
+
+        // First run: a minute after startup.
+        assertThat(trigger.nextExecution(new SimpleTriggerContext(time))).isEqualTo(startup.plusSeconds(60));
+        time.now = startup.plusSeconds(60);
+        fire.run();
+        verify(runner).startAutomatically("poller", RunTrigger.SCHEDULE, RunOrigin.NONE, false);
+
+        // The run takes two minutes: while it runs, the schedule only looks again shortly.
+        when(runs.runningRunId("poller")).thenReturn(java.util.Optional.of(1L));
+        Instant attempted = time.now;
+        assertThat(trigger.nextExecution(new SimpleTriggerContext(attempted, attempted, attempted)))
+                .isEqualTo(attempted.plus(JobScheduler.FIXED_DELAY_POLL));
+
+        // It ended at 10:03: the next run is due at 10:04, one minute later.
+        Instant ended = startup.plusSeconds(180);
+        time.now = ended.plusSeconds(2);
+        when(runs.runningRunId("poller")).thenReturn(java.util.Optional.empty());
+        when(runs.lastEndTime("poller")).thenReturn(java.util.Optional.of(ended));
+        assertThat(trigger.nextExecution(new SimpleTriggerContext(attempted, attempted, attempted)))
+                .isEqualTo(ended.plusSeconds(60));
+
+        // A node whose trigger fires early (another node ran the job meanwhile) starts nothing.
+        fire.run();
+        verify(runner, org.mockito.Mockito.times(1)).startAutomatically(any(), any(), any(), anyBoolean());
+        time.now = ended.plusSeconds(60);
+        fire.run();
+        verify(runner, org.mockito.Mockito.times(2)).startAutomatically("poller", RunTrigger.SCHEDULE, RunOrigin.NONE, false);
+    }
+
+    @Test
+    void fixedDelay_refusesCronCatchUpAndTinyDelays() {
+        assertThatThrownBy(() -> new JobSchedule("0 * * * * *", true, List.of("dev"), null, null, null, "PT1M"))
+                .hasMessageContaining("both cron and fixedDelay");
+        assertThatThrownBy(() -> new JobSchedule(null, true, List.of("dev"), null, true, null, "PT1M"))
+                .hasMessageContaining("not to fixedDelay");
+        assertThatThrownBy(() -> new JobSchedule(null, true, List.of("dev"), null, null, null, "PT0.5S"))
+                .hasMessageContaining("at least PT1S");
+        assertThatThrownBy(() -> new JobSchedule(null, true, List.of("dev"), null, null, null, "ten minutes"))
+                .hasMessageContaining("not an ISO-8601 duration");
+        assertThatThrownBy(() -> new JobSchedule(null, true, List.of("dev"), null, null, null, null))
+                .hasMessageContaining("cron or schedule.fixedDelay is required");
+    }
 }

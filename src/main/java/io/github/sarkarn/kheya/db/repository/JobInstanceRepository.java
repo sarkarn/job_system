@@ -32,4 +32,7 @@ public interface JobInstanceRepository extends JpaRepository<JobInstance, Long> 
 
     /** The job's most recent run that set a watermark (only SUCCEEDED and PARTIAL runs do). */
     Optional<JobInstance> findFirstByJobNameAndDryRunFalseAndNewWatermarkIsNotNullOrderByIdDesc(String jobName);
+
+    /** The job's run started by the API request with this Idempotency-Key. */
+    Optional<JobInstance> findByJobNameAndRequestKey(String jobName, String requestKey);
 }
